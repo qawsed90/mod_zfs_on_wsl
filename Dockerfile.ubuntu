@@ -48,6 +48,7 @@ RUN useradd -U builder --shell /bin/sh --home-dir /home/builder --create-home \
     python3-sphinx \
     dkms \
     dh-dkms \
+    libdw-dev \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 

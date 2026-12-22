@@ -26,7 +26,8 @@
     [Execution Steps]
     - Pre-checks: Verify `wslc.exe`, container images, and detect active WSL kernel version.
     - STEP 1 [Kernel Build / Azure Linux]:
-      Build `kernel-devel` and `kernel-debuginfo` RPMs from WSL2 kernel sources.
+      Build `linux-headers` and `linux-image-dbg` DEBs (staged in Azure Linux, packaged in Ubuntu),
+      and build `kernel-devel` and `kernel-debuginfo` RPMs when -BuildRpm is set.
     - STEP 2 [ZFS RPM Build / Azure Linux] (Only when -BuildRpm switch is set):
       Build ZFS RPM packages for Azure Linux using kernel-devel RPMs from STEP 1.
     - STEP 3 [ZFS DEB Build / Ubuntu Trigger -> Azure Linux Build]:
@@ -38,7 +39,7 @@
     ZFS source directory name or version tag to build. (Default: "zfs-2.4.4")
 
 .PARAMETER BuildRpm
-    Switch to enable building ZFS RPM packages (for Azure Linux / RHEL).
+    Switch to enable building kernel and ZFS RPM packages (for Azure Linux / RHEL).
     If omitted, RPM building is skipped and only DEB packages are generated.
 
 .PARAMETER UseTmpfs
@@ -102,6 +103,8 @@ if ([string]::IsNullOrWhiteSpace($wslKernelRelease)) {
     exit 1
 }
 $K_VERSION = ($wslKernelRelease -split '-')[0]
+$K_RELEASE = $wslKernelRelease
+$K_RELEASE_LOWER = $K_RELEASE.ToLower()
 $KERNEL_SRC_DIR = "WSL2-Linux-Kernel-linux-msft-wsl-$K_VERSION"
 $ZFS_SRC_DIR = $ZFS_TARGET
 
@@ -163,6 +166,60 @@ ln -snf "`${LOCAL_KSRC}" "`${TMP_MODULES_DIR}/source"
 rm -rf "`${TMP_EXTRACT}"
 "@
 
+# Common shell snippet: Extract kernel DEBs and setup /tmp/k-src_build structure
+$extractKernelDebSnippet = @"
+# 1. Identify kernel DEB files in /host_deb matching the exact kernel release ($K_RELEASE_LOWER)
+HEADERS_DEB=`$(ls /host_deb/linux-headers-${K_RELEASE_LOWER}_${K_VERSION}-*.deb 2>/dev/null | head -n1)
+DBG_DEB=`$(ls /host_deb/linux-image-${K_RELEASE_LOWER}-dbg_${K_VERSION}-*.deb 2>/dev/null | head -n1)
+
+if [ -z "`${HEADERS_DEB}" ] || [ -z "`${DBG_DEB}" ]; then
+	echo "Error: Required kernel DEBs (linux-headers / linux-image-dbg) were not found in /host_deb."
+	exit 1
+fi
+
+# 2. Extract DEBs locally in container (/tmp)
+TMP_EXTRACT=/tmp/k-src_extract
+rm -rf "`${TMP_EXTRACT}"
+mkdir -p "`${TMP_EXTRACT}"
+
+dpkg-deb -x "`${HEADERS_DEB}" "`${TMP_EXTRACT}"
+dpkg-deb -x "`${DBG_DEB}" "`${TMP_EXTRACT}"
+
+KSRC_TMP=`$(ls -d "`${TMP_EXTRACT}"/usr/src/linux-headers-* 2>/dev/null | head -n1)
+if [ -z "`${KSRC_TMP}" ]; then
+	echo "Error: Failed to locate usr/src/linux-headers-* inside `${HEADERS_DEB}."
+	exit 1
+fi
+KVER=`$(basename "`${KSRC_TMP}" | sed 's/^linux-headers-//')
+echo "Detected Kernel Version from DEB: `${KVER}"
+
+# 3. Copy kernel headers/build artifacts into /tmp/k-src_build (including dotfiles like .config)
+LOCAL_KSRC=/tmp/k-src_build
+rm -rf "`${LOCAL_KSRC}"
+mkdir -p "`${LOCAL_KSRC}"
+cp -a "`${KSRC_TMP}/." "`${LOCAL_KSRC}/"
+
+VMLINUX_BIN=`$(find "`${TMP_EXTRACT}/usr/lib/debug" -name vmlinux -type f 2>/dev/null | head -n1)
+if [ -z "`${VMLINUX_BIN}" ]; then
+	echo "Error: Failed to locate vmlinux inside `${DBG_DEB}."
+	exit 1
+fi
+cp -f "`${VMLINUX_BIN}" "`${LOCAL_KSRC}/vmlinux"
+
+export KSRC="`${LOCAL_KSRC}"
+export KOBJ="`${LOCAL_KSRC}"
+
+# 4. Create build and source structure in /tmp/lib/modules/`${KVER}/
+TMP_MODULES_DIR="/tmp/lib/modules/`${KVER}"
+rm -rf "`${TMP_MODULES_DIR}"
+mkdir -p "`${TMP_MODULES_DIR}"
+ln -snf "`${LOCAL_KSRC}" "`${TMP_MODULES_DIR}/build"
+ln -snf "`${LOCAL_KSRC}" "`${TMP_MODULES_DIR}/source"
+
+# Remove temporary extraction directory
+rm -rf "`${TMP_EXTRACT}"
+"@
+
 Write-Host "=========================================="
 Write-Host " STEP 1: Kernel Build (wslc session 1)"
 Write-Host "=========================================="
@@ -170,25 +227,89 @@ Write-Host "=========================================="
 # Extract version string from KERNEL_SRC_DIR (e.g., WSL2-Linux-Kernel-linux-msft-wsl-6.18.40.1 -> 6.18.40.1)
 $K_VER_STRING =$KERNEL_SRC_DIR -split '-' | Select-Object -Last 1
 
-# Check for existing kernel-devel RPM files matching the current kernel version
+# Check for existing kernel-devel RPM and kernel DEB files matching the current kernel version
 $develRpm = Get-ChildItem -Path $HOST_RPM_DIR -Filter "kernel-devel-${K_VER_STRING}_*.rpm" -ErrorAction SilentlyContinue
 $debugInfoRpm = Get-ChildItem -Path $HOST_RPM_DIR -Filter "kernel-debuginfo-${K_VER_STRING}_*.rpm" -ErrorAction SilentlyContinue
+$existingHeadersDeb = Get-ChildItem -Path $HOST_DEB_DIR -Filter "linux-headers-${K_RELEASE_LOWER}_${K_VER_STRING}-*.deb" -ErrorAction SilentlyContinue
+$existingDbgDeb = Get-ChildItem -Path $HOST_DEB_DIR -Filter "linux-image-${K_RELEASE_LOWER}-dbg_${K_VER_STRING}-*.deb" -ErrorAction SilentlyContinue
 
-if ($develRpm -and $debugInfoRpm) {
-    Write-Host "Skipping Kernel build because matching kernel-devel RPM already exists in $HOST_RPM_DIR."
+$needKernelRpm = $BuildRpm -and (-not ($develRpm -and $debugInfoRpm))
+$needKernelDeb = -not ($existingHeadersDeb -and $existingDbgDeb)
+
+if (-not $needKernelRpm -and -not $needKernelDeb) {
+    Write-Host "Skipping Kernel build because matching kernel packages already exist."
 } else {
+    if ($needKernelDeb) {
+        Remove-Item -Path "$HOST_BRIDGE\*" -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    $buildKdebFlag = if ($needKernelDeb) { "1" } else { "0" }
+    $buildKrpmFlag = if ($needKernelRpm) { "1" } else { "0" }
     $step1Script = @"
 set -xe
 
-rm -rf /tmp/build_kernel
-mkdir -p /tmp/build_kernel
+rm -rf /tmp/build_kernel /tmp/kdeb_stage
+mkdir -p /tmp/build_kernel /tmp/kdeb_stage
 tar xvfz /host_src/${KERNEL_SRC_DIR}.tar.gz -C /tmp/build_kernel
 
 cd /tmp/build_kernel/${KERNEL_SRC_DIR}
 zcat /proc/config.gz > .config
-make -j`$(nproc) binrpm-pkg LOCALVERSION=
 
-cp rpmbuild/RPMS/x86_64/*.rpm /host_rpm/
+if [ "${buildKdebFlag}" = "1" ]; then
+    make olddefconfig LOCALVERSION=
+    make -j`$(nproc) all LOCALVERSION=
+
+    cat << 'EOF_STAGE' > /tmp/stage_kdeb.sh
+#!/bin/sh
+set -eu
+
+STAGE_ROOT="/tmp/kdeb_stage"
+HDR_STAGE="`${STAGE_ROOT}/headers"
+DBG_STAGE="`${STAGE_ROOT}/dbg"
+
+echo "`${KERNELRELEASE}" > "`${STAGE_ROOT}/kernel.release"
+
+# 1. Stage linux-headers (force CC=HOSTCC so install-extmod-build never rebuilds host tools)
+mkdir -p "`${HDR_STAGE}/usr/src/linux-headers-`${KERNELRELEASE}"
+CC="`${HOSTCC}" "`${srctree}/scripts/package/install-extmod-build" "`${HDR_STAGE}/usr/src/linux-headers-`${KERNELRELEASE}"
+cp -f .config "`${HDR_STAGE}/usr/src/linux-headers-`${KERNELRELEASE}/.config"
+[ -f System.map ] && cp -f System.map "`${HDR_STAGE}/usr/src/linux-headers-`${KERNELRELEASE}/System.map"
+mkdir -p "`${HDR_STAGE}/lib/modules/`${KERNELRELEASE}"
+ln -snf "/usr/src/linux-headers-`${KERNELRELEASE}" "`${HDR_STAGE}/lib/modules/`${KERNELRELEASE}/build"
+ln -snf "/usr/src/linux-headers-`${KERNELRELEASE}" "`${HDR_STAGE}/lib/modules/`${KERNELRELEASE}/source"
+
+# 2. Stage linux-image-dbg (vmlinux + .ko debug symbols via Azure3 readelf/objcopy)
+mkdir -p "`${DBG_STAGE}/usr/lib/debug/lib/modules/`${KERNELRELEASE}"
+cp -f vmlinux "`${DBG_STAGE}/usr/lib/debug/lib/modules/`${KERNELRELEASE}/vmlinux"
+mkdir -p "`${DBG_STAGE}/usr/lib/debug/boot"
+ln -snf "../lib/modules/`${KERNELRELEASE}/vmlinux" "`${DBG_STAGE}/usr/lib/debug/boot/vmlinux-`${KERNELRELEASE}"
+ln -snf "lib/modules/`${KERNELRELEASE}/vmlinux" "`${DBG_STAGE}/usr/lib/debug/vmlinux-`${KERNELRELEASE}"
+
+if grep -q "^CONFIG_MODULES=y" include/config/auto.conf && [ -f modules.order ]; then
+	while read -r mod; do
+		mod="`${mod%.o}.ko"
+		[ -f "`${mod}" ] || continue
+		dbg="`${DBG_STAGE}/usr/lib/debug/lib/modules/`${KERNELRELEASE}/kernel/`${mod}"
+		buildid=`$("`${READELF}" -n "`${mod}" | sed -n 's@^.*Build ID: \(..\)\(.*\)@\1/\2@p' | head -n1)
+		mkdir -p "`${dbg%/*}"
+		"`${OBJCOPY}" --only-keep-debug "`${mod}" "`${dbg}"
+		if [ -n "`${buildid}" ]; then
+			link="`${DBG_STAGE}/usr/lib/debug/.build-id/`${buildid}.debug"
+			mkdir -p "`${link%/*}"
+			ln -snf --relative "`${dbg}" "`${link}"
+		fi
+	done < modules.order
+fi
+EOF_STAGE
+    chmod +x /tmp/stage_kdeb.sh
+
+    make -s run-command LOCALVERSION= KBUILD_RUN_COMMAND="sh /tmp/stage_kdeb.sh"
+    tar -cf /host_bridge/kdeb_stage.tar -C /tmp/kdeb_stage .
+fi
+
+if [ "${buildKrpmFlag}" = "1" ]; then
+    make -j`$(nproc) binrpm-pkg LOCALVERSION=
+    cp rpmbuild/RPMS/x86_64/*.rpm /host_rpm/
+fi
 "@
 
     $step1TmpfsArgs = @()
@@ -200,9 +321,122 @@ cp rpmbuild/RPMS/x86_64/*.rpm /host_rpm/
         $step1TmpfsArgs `
         --volume="${HOST_WORK_DIR}:/host_src" `
         --volume="${HOST_RPM_DIR}:/host_rpm" `
+        --volume="${HOST_BRIDGE}:/host_bridge" `
         -w /tmp `
         $IMAGE_AZURE_NAME `
         sh -c $step1Script
+
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Error: STEP 1 (Azure3 kernel build) failed with exit code $LASTEXITCODE."
+        exit $LASTEXITCODE
+    }
+
+    if ($needKernelDeb) {
+        $step1bScript = @"
+set -xe
+
+WORK_DIR="/tmp/kdeb_pkg"
+STAGE_DIR="`${WORK_DIR}/stage"
+rm -rf "`${WORK_DIR}"
+mkdir -p "`${STAGE_DIR}" "`${WORK_DIR}/debian"
+
+tar -xpf /host_bridge/kdeb_stage.tar -C "`${STAGE_DIR}"
+
+KVER=`$(cat "`${STAGE_DIR}/kernel.release" | tr -d '[:space:]')
+KVER_LOWER=`$(echo "`${KVER}" | tr '[:upper:]' '[:lower:]')
+PKG_VERSION="${K_VERSION}-1"
+DEB_ARCH=`$(dpkg --print-architecture)
+
+HDR_PKG="linux-headers-`${KVER_LOWER}"
+DBG_PKG="linux-image-`${KVER_LOWER}-dbg"
+
+cd "`${WORK_DIR}"
+
+DEB_DATE=`$(date -R)
+cat << EOF > debian/changelog
+linux-upstream (`${PKG_VERSION}) unstable; urgency=medium
+
+  * Custom WSL2 kernel headers and debug symbols for `${KVER}.
+
+ -- Custom WSL2 Builder <builder@local>  `${DEB_DATE}
+EOF
+
+cat << EOF > debian/copyright
+This package contains Linux kernel headers and debugging symbols compiled
+with the Azure Linux toolchain for WSL2 (`${KVER}).
+Licensed under the GNU General Public License version 2 (GPL-2.0).
+EOF
+
+cat << EOF > debian/control
+Source: linux-upstream
+Section: kernel
+Priority: optional
+Maintainer: Custom WSL2 Builder <builder@local>
+Standards-Version: 4.5.0
+
+Package: `${HDR_PKG}
+Architecture: `${DEB_ARCH}
+Section: kernel
+Priority: optional
+Description: Linux kernel headers for `${KVER}
+ This package provides kernel header files and build scripts for `${KVER},
+ compiled with the Azure Linux toolchain for WSL2.
+
+Package: `${DBG_PKG}
+Architecture: `${DEB_ARCH}
+Section: debug
+Priority: optional
+Description: Linux kernel debugging symbols for `${KVER}
+ This package provides debugging symbols (vmlinux and .debug files) for `${KVER},
+ compiled with the Azure Linux toolchain for WSL2.
+EOF
+
+build_deb_pkg() {
+	PKG_NAME="`$1"
+	SRC_SUBDIR="`$2"
+	PKG_DIR="`${WORK_DIR}/debian/`${PKG_NAME}"
+
+	rm -rf "`${PKG_DIR}"
+	mkdir -p "`${PKG_DIR}"
+	cp -a "`${STAGE_DIR}/`${SRC_SUBDIR}/." "`${PKG_DIR}/"
+
+	mkdir -p "`${PKG_DIR}/usr/share/doc/`${PKG_NAME}"
+	cp -f debian/copyright "`${PKG_DIR}/usr/share/doc/`${PKG_NAME}/copyright"
+	cp -f debian/changelog "`${PKG_DIR}/usr/share/doc/`${PKG_NAME}/changelog.Debian"
+	gzip -n -9 -f "`${PKG_DIR}/usr/share/doc/`${PKG_NAME}/changelog.Debian"
+
+	chmod -R go-w,a+rX,ug-s "`${PKG_DIR}"
+
+	mkdir -m 755 -p "`${PKG_DIR}/DEBIAN"
+	(
+		cd "`${PKG_DIR}"
+		find . -type f ! -path './DEBIAN/*' -printf '%P\0' | xargs -0 -r md5sum > DEBIAN/md5sums
+	)
+	chmod 644 "`${PKG_DIR}/DEBIAN/md5sums"
+
+	dpkg-gencontrol -p"`${PKG_NAME}" -P"`${PKG_DIR}"
+	dpkg-deb --root-owner-group --build "`${PKG_DIR}" "/host_deb/`${PKG_NAME}_`${PKG_VERSION}_`${DEB_ARCH}.deb"
+}
+
+build_deb_pkg "`${HDR_PKG}" "headers"
+build_deb_pkg "`${DBG_PKG}" "dbg"
+"@
+
+        wslc.exe run --rm -u "${CURRENT_UID}:${CURRENT_GID}" `
+            $step1TmpfsArgs `
+            --volume="${HOST_DEB_DIR}:/host_deb" `
+            --volume="${HOST_BRIDGE}:/host_bridge" `
+            -w /tmp `
+            $IMAGE_UBUNTU_NAME `
+            sh -c $step1bScript
+
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "Error: STEP 1 (Ubuntu kernel DEB packaging) failed with exit code $LASTEXITCODE."
+            exit $LASTEXITCODE
+        }
+
+        Remove-Item -Path "$HOST_BRIDGE\*" -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 Write-Host "=========================================="
@@ -270,6 +504,11 @@ cp -f *.rpm /host_rpm/
         -w /tmp `
         $IMAGE_AZURE_NAME `
         sh -c $step2Script
+
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Error: STEP 2 (ZFS RPM build) failed with exit code $LASTEXITCODE."
+        exit $LASTEXITCODE
+    }
 }
 
 Write-Host "=========================================="
@@ -324,10 +563,12 @@ if ($existingDeb) {
                     # 1. Transfer shared source from Ubuntu container to Azure3
                     $cmdSrc = "wslc.exe exec -i $azureContainer sh -c `"rm -rf /tmp/$zfsSrcDir && mkdir -p /tmp/$zfsSrcDir && tar -xf - -C /tmp/$zfsSrcDir`" < `"$srcTar`""
                     cmd.exe /c $cmdSrc
+                    if ($LASTEXITCODE -ne 0) { throw "Failed to transfer zfs_src.tar to Azure3." }
 
                     # 2. Transfer kernel headers (/tmp/k-src_build) to Azure3
                     if (Test-Path $kSrcTar) {$cmdKSrc = "wslc.exe exec -i $azureContainer sh -c `"rm -rf /tmp/k-src_build && mkdir -p /tmp/k-src_build && tar -xf - -C /tmp/k-src_build`" < `"$kSrcTar`""
                         cmd.exe /c $cmdKSrc
+                        if ($LASTEXITCODE -ne 0) { throw "Failed to transfer k_src.tar to Azure3." }
                     }
 
                     # 3. Run make modules in Azure3 container (GCC + BTF generation)
@@ -374,8 +615,9 @@ if ($existingDeb) {
         Write-Host "=========================================="
 
         $stepDebScript = @"
+set -e
 
-$extractKernelSrcSnippet
+$extractKernelDebSnippet
 
 # 2. Extract ZFS source and run configure
 rm -rf /tmp/`${ZFS_SRC_DIR} && mkdir -p /tmp/`${ZFS_SRC_DIR}
@@ -485,11 +727,15 @@ cp -f ../*.deb /host_deb/
             $stepDebTmpfsArgs `
             -e ZFS_SRC_DIR="$ZFS_SRC_DIR" `
             --volume="${HOST_WORK_DIR}:/host_src" `
-            --volume="${HOST_RPM_DIR}:/host_rpm" `
             --volume="${HOST_DEB_DIR}:/host_deb" `
             --volume="${HOST_BRIDGE}:/host_bridge" `
             -w /tmp `
             $IMAGE_UBUNTU_NAME sh -c $stepDebScript
+
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "Error: STEP 3 (ZFS DEB build) failed with exit code $LASTEXITCODE."
+            exit $LASTEXITCODE
+        }
 
     } finally {
         # ==========================================
