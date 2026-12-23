@@ -139,8 +139,8 @@ rm -rf "`${TMP_EXTRACT}"
 mkdir -p "`${TMP_EXTRACT}"
 
 cd "`${TMP_EXTRACT}"
-rpm2cpio "`${DEVEL_RPM}" | cpio -idmv > /dev/null 2>&1
-rpm2cpio "`${DEBUGINFO_RPM}" | cpio -idmv > /dev/null 2>&1
+rpm2cpio "`${DEVEL_RPM}" | cpio -idm > /dev/null 2>&1
+rpm2cpio "`${DEBUGINFO_RPM}" | cpio -idm "*/vmlinux" > /dev/null 2>&1
 
 KSRC_TMP=`$(ls -d "`${TMP_EXTRACT}"/usr/src/kernels/* 2>/dev/null | head -n1)
 KVER=`$(basename "`${KSRC_TMP}")
@@ -182,8 +182,31 @@ TMP_EXTRACT=/tmp/k-src_extract
 rm -rf "`${TMP_EXTRACT}"
 mkdir -p "`${TMP_EXTRACT}"
 
-dpkg-deb -x "`${HEADERS_DEB}" "`${TMP_EXTRACT}"
-dpkg-deb -x "`${DBG_DEB}" "`${TMP_EXTRACT}"
+extract_deb_data() {
+	DEB_FILE="`$1"
+	DEST_DIR="`$2"
+	shift 2
+	if command -v dpkg-deb >/dev/null 2>&1; then
+		if [ "`$#" -eq 0 ]; then
+			dpkg-deb -x "`${DEB_FILE}" "`${DEST_DIR}"
+		else
+			dpkg-deb --fsys-tarfile "`${DEB_FILE}" | tar -xf - -C "`${DEST_DIR}" "`$@"
+		fi
+	else
+		DATA_MEM=`$(ar t "`${DEB_FILE}" | grep '^data\.tar' | head -n1)
+		case "`${DATA_MEM}" in
+			*.zst) ar p "`${DEB_FILE}" "`${DATA_MEM}" | zstd -dc  | tar -xf - -C "`${DEST_DIR}" "`$@" ;;
+			*.xz)  ar p "`${DEB_FILE}" "`${DATA_MEM}" | xz -dc    | tar -xf - -C "`${DEST_DIR}" "`$@" ;;
+			*.gz)  ar p "`${DEB_FILE}" "`${DATA_MEM}" | gzip -dc  | tar -xf - -C "`${DEST_DIR}" "`$@" ;;
+			*.bz2) ar p "`${DEB_FILE}" "`${DATA_MEM}" | bzip2 -dc | tar -xf - -C "`${DEST_DIR}" "`$@" ;;
+			*.tar) ar p "`${DEB_FILE}" "`${DATA_MEM}"             | tar -xf - -C "`${DEST_DIR}" "`$@" ;;
+			*) echo "Error: Unsupported .deb data member '`${DATA_MEM}' in `${DEB_FILE}." >&2; exit 1 ;;
+		esac
+	fi
+}
+
+extract_deb_data "`${HEADERS_DEB}" "`${TMP_EXTRACT}"
+extract_deb_data "`${DBG_DEB}" "`${TMP_EXTRACT}" --wildcards '*/vmlinux'
 
 KSRC_TMP=`$(ls -d "`${TMP_EXTRACT}"/usr/src/linux-headers-* 2>/dev/null | head -n1)
 if [ -z "`${KSRC_TMP}" ]; then
@@ -249,13 +272,13 @@ set -xe
 
 rm -rf /tmp/build_kernel /tmp/kdeb_stage
 mkdir -p /tmp/build_kernel /tmp/kdeb_stage
-tar xvfz /host_src/${KERNEL_SRC_DIR}.tar.gz -C /tmp/build_kernel
+tar xfz /host_src/${KERNEL_SRC_DIR}.tar.gz -C /tmp/build_kernel
 
 cd /tmp/build_kernel/${KERNEL_SRC_DIR}
 zcat /proc/config.gz > .config
+make olddefconfig LOCALVERSION=
 
 if [ "${buildKdebFlag}" = "1" ]; then
-    make olddefconfig LOCALVERSION=
     make -j`$(nproc) all LOCALVERSION=
 
     cat << 'EOF_STAGE' > /tmp/stage_kdeb.sh
@@ -308,7 +331,7 @@ fi
 
 if [ "${buildKrpmFlag}" = "1" ]; then
     make -j`$(nproc) binrpm-pkg LOCALVERSION=
-    cp rpmbuild/RPMS/x86_64/*.rpm /host_rpm/
+    cp rpmbuild/RPMS/`$(uname -m)/*.rpm /host_rpm/
 fi
 "@
 
@@ -455,13 +478,14 @@ if (-not $BuildRpm) {
     Write-Host "Skipping ZFS RPM build because matching zfs RPM already exists in $HOST_RPM_DIR."
 } else {
     $step2Script = @"
+set -e
 
 $extractKernelSrcSnippet
 
 # 5. Extract ZFS source and configure
 rm -rf /tmp/build_zfs
 mkdir -p /tmp/build_zfs
-tar xvfz /host_src/${ZFS_SRC_DIR}.tar.gz -C /tmp/build_zfs
+tar xfz /host_src/${ZFS_SRC_DIR}.tar.gz -C /tmp/build_zfs
 
 cd /tmp/build_zfs/${ZFS_SRC_DIR}
 
@@ -535,7 +559,15 @@ if ($existingDeb) {
     if ($UseTmpfs) {
         $azureTmpfsArgs = @("--tmpfs", "/tmp:exec,rw,mode=1777")
     }
-    wslc.exe run -d $azureTmpfsArgs --name $AZURE_CONTAINER $IMAGE_AZURE_NAME tail -f /dev/null
+    wslc.exe run -d -u "${CURRENT_UID}:${CURRENT_GID}" `
+        $azureTmpfsArgs `
+        --volume="${HOST_DEB_DIR}:/host_deb" `
+        --volume="${HOST_BRIDGE}:/host_bridge" `
+        --name $AZURE_CONTAINER $IMAGE_AZURE_NAME tail -f /dev/null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Error: Failed to start build container '$AZURE_CONTAINER'."
+        exit $LASTEXITCODE
+    }
 
     # ==========================================
     # STEP 3.1: Define & Start Background Watcher Job
@@ -552,39 +584,28 @@ if ($existingDeb) {
         $jobFile  = Join-Path $bridgeDir "build.job"
         $doneFile = Join-Path $bridgeDir "build.done"
         $failFile = Join-Path $bridgeDir "build.failed"
-        $srcTar   = Join-Path $bridgeDir "zfs_src.tar"
-        $kSrcTar  = Join-Path $bridgeDir "k_src.tar"
-        $artTar   = Join-Path $bridgeDir "artifacts.tar"
 
         while ($true) {
             if (Test-Path $jobFile) {
-                Remove-Item -Force -ErrorAction SilentlyContinue $doneFile, $failFile,$artTar
+                Remove-Item -Force -ErrorAction SilentlyContinue $doneFile, $failFile, (Join-Path $bridgeDir "artifacts.tar")
                 try {
-                    # 1. Transfer shared source from Ubuntu container to Azure3
-                    $cmdSrc = "wslc.exe exec -i $azureContainer sh -c `"rm -rf /tmp/$zfsSrcDir && mkdir -p /tmp/$zfsSrcDir && tar -xf - -C /tmp/$zfsSrcDir`" < `"$srcTar`""
-                    cmd.exe /c $cmdSrc
-                    if ($LASTEXITCODE -ne 0) { throw "Failed to transfer zfs_src.tar to Azure3." }
+                    # 1. Extract shared source from /host_bridge into Azure3 /tmp
+                    wslc.exe exec -w /tmp $azureContainer sh -c "rm -rf /tmp/$zfsSrcDir && mkdir -p /tmp/$zfsSrcDir && tar -xf /host_bridge/zfs_src.tar -C /tmp/$zfsSrcDir"
+                    if ($LASTEXITCODE -ne 0) { throw "Failed to extract zfs_src.tar on Azure3." }
 
-                    # 2. Transfer kernel headers (/tmp/k-src_build) to Azure3
-                    if (Test-Path $kSrcTar) {$cmdKSrc = "wslc.exe exec -i $azureContainer sh -c `"rm -rf /tmp/k-src_build && mkdir -p /tmp/k-src_build && tar -xf - -C /tmp/k-src_build`" < `"$kSrcTar`""
-                        cmd.exe /c $cmdKSrc
-                        if ($LASTEXITCODE -ne 0) { throw "Failed to transfer k_src.tar to Azure3." }
-                    }
-
-                    # 3. Run make modules in Azure3 container (GCC + BTF generation)
-                    $cmdMake = "wslc.exe exec -w /tmp/$zfsSrcDir $azureContainer sh -c `"stdbuf -oL -eL /usr/bin/make -j`$(nproc) -C /tmp/$zfsSrcDir/module modules`" > `"$bridgeDir/make_modules.log`" 2>&1"
-                    cmd.exe /c $cmdMake
+                    # 2. Run make modules in Azure3 container (GCC + BTF generation)
+                    wslc.exe exec -w "/tmp/$zfsSrcDir" $azureContainer sh -c "stdbuf -oL -eL /usr/bin/make -j`$(nproc) -C /tmp/$zfsSrcDir/module modules > /host_bridge/make_modules.log 2>&1"
                     if ($LASTEXITCODE -ne 0) { throw "Failed to execute make modules on Azure3." }
-                    # 4. Extract artifacts (.ko, Module.symvers, modules.order) to shared area
-                    $cmdArt = "wslc.exe exec -w /tmp/$zfsSrcDir $azureContainer sh -c `"find module -type f \( -name '*.ko' -o -name 'Module.symvers' -o -name 'modules.order' \) | tar -cf - -T -`" > `"$artTar`""
-                    cmd.exe /c $cmdArt
+
+                    # 3. Extract artifacts (.ko, Module.symvers, modules.order) directly to /host_bridge
+                    wslc.exe exec -w "/tmp/$zfsSrcDir" $azureContainer sh -c "find module -type f \( -name '*.ko' -o -name 'Module.symvers' -o -name 'modules.order' \) | tar -cf /host_bridge/artifacts.tar -T -"
                     if ($LASTEXITCODE -ne 0) { throw "Failed to create artifacts.tar." }
 
                     # x. Debug: Output entire build directory in Azure3 to host
                     #$cmdAzureDebug = "wslc.exe exec $azureContainer sh -c `"tar -czf - -C /tmp/$zfsSrcDir .`" > `"$bridgeDir/azure3_debug.tar.gz`""
                     #cmd.exe /c $cmdAzureDebug
 
-                    # 5. Signal success AFTER artifacts.tar is fully created
+                    # 4. Signal success AFTER artifacts.tar is fully created
                     Remove-Item -Force $jobFile
                     New-Item -ItemType File -Force -Path $doneFile | Out-Null
                 } catch {
@@ -596,7 +617,7 @@ if ($existingDeb) {
                     New-Item -ItemType File -Force -Path $failFile | Out-Null
                 }
             }
-            Start-Sleep -Seconds 1
+            Start-Sleep -Milliseconds 250
         }
     }
 
@@ -610,6 +631,14 @@ if ($existingDeb) {
     }
 
     try {
+        Write-Host " [Azure] Preparing kernel headers (/tmp/k-src_build) from *.deb..."
+        $azurePrepScript = ("set -e`n$extractKernelDebSnippet" -replace "`r`n", "`n")
+        wslc.exe exec $AZURE_CONTAINER sh -c $azurePrepScript
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "Error: Failed to extract kernel DEBs in $AZURE_CONTAINER."
+            exit $LASTEXITCODE
+        }
+
         Write-Host "=========================================="
         Write-Host " STEP 3.2: Running ZFS DEB Build ($UBUNTU_CONTAINER Trigger -> $AZURE_CONTAINER Build)"
         Write-Host "=========================================="
@@ -621,7 +650,7 @@ $extractKernelDebSnippet
 
 # 2. Extract ZFS source and run configure
 rm -rf /tmp/`${ZFS_SRC_DIR} && mkdir -p /tmp/`${ZFS_SRC_DIR}
-tar xvfz /host_src/`${ZFS_SRC_DIR}.tar.gz -C /tmp/`${ZFS_SRC_DIR} --strip-components=1
+tar xfz /host_src/`${ZFS_SRC_DIR}.tar.gz -C /tmp/`${ZFS_SRC_DIR} --strip-components=1
 cd /tmp/`${ZFS_SRC_DIR}
 
 # Apply patch (lowercase KVERS in contrib/debian/rules.in)
@@ -667,15 +696,15 @@ patch -p0 << 'EOF'
 +	sed -i -E 's/linux-image-[^,]+(\s*\|\s*raspberrypi-kernel)?\s*,?//g' debian/control
 
  override_dh_configure_modules: override_dh_configure_modules_stamp
-@@ -190,7 +192,28 @@
+@@ -190,7 +192,29 @@
         dh_testroot
         dh_prep
 
 -	`$(MAKE) `$(NJOBS) -C `$(CURDIR)/module modules
 +	@echo "[Trigger] Exporting source archives to shared area..."
 +	tar -cf /host_bridge/zfs_src.tar -C `$(CURDIR) .
-+	tar -cf /host_bridge/k_src.tar -C /tmp/k-src_build .
 +	@echo "[Trigger] Issuing build request (build.job) to host..."
++	rm -f /host_bridge/build.done /host_bridge/build.failed
 +	touch /host_bridge/build.job
 +	while true; do \
 +		if [ -f /host_bridge/build.done ]; then \
@@ -686,6 +715,7 @@ patch -p0 << 'EOF'
 +		if [ -f /host_bridge/build.failed ]; then \
 +			echo '#' ; \
 +			echo "[ERROR] Build on Azure3 failed." >&2; \
++			cat /host_bridge/make_modules.log >&2; \
 +			exit 1; \
 +		fi; \
 +		echo -n '#' ; \
