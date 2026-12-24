@@ -152,6 +152,23 @@ rm -rf "`${LOCAL_KSRC}"
 mkdir -p "`${LOCAL_KSRC}"
 cp -rf "`${KSRC_TMP}"/* "`${LOCAL_KSRC}/"
 find "`${TMP_EXTRACT}" -name vmlinux -exec cp -f {} "`${LOCAL_KSRC}/" \;
+
+# Ensure .BTF matches the running kernel's exact type ordering (after verifying identical layouts)
+if [ -r /sys/kernel/btf/vmlinux ] && command -v objcopy >/dev/null 2>&1; then
+	if command -v pahole >/dev/null 2>&1; then
+		pahole -E -F btf --sort /sys/kernel/btf/vmlinux > /tmp/btf_sys.sort
+		pahole -E -F btf --sort "`${LOCAL_KSRC}/vmlinux" > /tmp/btf_built.sort
+		if ! cmp -s /tmp/btf_sys.sort /tmp/btf_built.sort; then
+			echo "Error: Struct layouts differ between running /sys/kernel/btf/vmlinux and built vmlinux." >&2
+			rm -f /tmp/btf_sys.sort /tmp/btf_built.sort
+			exit 1
+		fi
+		rm -f /tmp/btf_sys.sort /tmp/btf_built.sort
+	fi
+	objcopy --remove-section .BTF "`${LOCAL_KSRC}/vmlinux"
+	objcopy --add-section .BTF=/sys/kernel/btf/vmlinux "`${LOCAL_KSRC}/vmlinux"
+fi
+
 export KSRC="`${LOCAL_KSRC}"
 export KOBJ="`${LOCAL_KSRC}"
 
@@ -228,6 +245,22 @@ if [ -z "`${VMLINUX_BIN}" ]; then
 	exit 1
 fi
 cp -f "`${VMLINUX_BIN}" "`${LOCAL_KSRC}/vmlinux"
+
+# Ensure .BTF matches the running kernel's exact type ordering (after verifying identical layouts)
+if [ -r /sys/kernel/btf/vmlinux ] && command -v objcopy >/dev/null 2>&1; then
+	if command -v pahole >/dev/null 2>&1; then
+		pahole -E -F btf --sort /sys/kernel/btf/vmlinux > /tmp/btf_sys.sort
+		pahole -E -F btf --sort "`${LOCAL_KSRC}/vmlinux" > /tmp/btf_built.sort
+		if ! cmp -s /tmp/btf_sys.sort /tmp/btf_built.sort; then
+			echo "Error: Struct layouts differ between running /sys/kernel/btf/vmlinux and built vmlinux." >&2
+			rm -f /tmp/btf_sys.sort /tmp/btf_built.sort
+			exit 1
+		fi
+		rm -f /tmp/btf_sys.sort /tmp/btf_built.sort
+	fi
+	objcopy --remove-section .BTF "`${LOCAL_KSRC}/vmlinux"
+	objcopy --add-section .BTF=/sys/kernel/btf/vmlinux "`${LOCAL_KSRC}/vmlinux"
+fi
 
 export KSRC="`${LOCAL_KSRC}"
 export KOBJ="`${LOCAL_KSRC}"
