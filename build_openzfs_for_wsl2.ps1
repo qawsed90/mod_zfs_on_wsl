@@ -7,12 +7,12 @@
     tailored to the running kernel in a WSL2 (Windows Subsystem for Linux) environment.
 
     [Design Philosophy & Architecture]
-    1. Cross-Container IPC Architecture
-       When building ZFS Debian packages (.deb), Ubuntu toolchains handle packaging metadata while
-       Azure Linux (Mariner) toolchains compile the kernel modules (.ko). This script bridges two
-       containers via a shared host directory (`wslc_bridge`) and a PowerShell background job
-       (Bridge Watcher) to transfer sources and build artifacts in real-time, enabling seamless
-       cross-distribution builds.
+    1. Sequential Cross-Container Build Architecture
+       When building ZFS Debian packages (.deb), Azure Linux (Mariner) toolchains configure and
+       compile the kernel modules (.ko), while Ubuntu toolchains build userspace packages and
+       assemble all Debian packages (.deb). Intermediate kernel module artifacts are handed off
+       sequentially via the shared host directory (`wslc_bridge`), keeping toolchains consistent
+       without background polling.
 
     2. Toolchain Consistency & Reproducibility
        The script detects the host's active WSL2 kernel version, builds/extracts `kernel-devel` RPMs
@@ -30,10 +30,11 @@
       and build `kernel-devel` and `kernel-debuginfo` RPMs when -BuildRpm is set.
     - STEP 2 [ZFS RPM Build / Azure Linux] (Only when -BuildRpm switch is set):
       Build ZFS RPM packages for Azure Linux using kernel-devel RPMs from STEP 1.
-    - STEP 3 [ZFS DEB Build / Ubuntu Trigger -> Azure Linux Build]:
-      - 3.1: Start the Bridge Watcher job and persistent Azure Linux container on the host.
-      - 3.2: Trigger Debian package build in Ubuntu. Module compilation requests are offloaded to
-             Azure Linux via `wslc_bridge`, and compiled artifacts (.ko) are returned to finalize the DEB.
+    - STEP 3 [ZFS DEB Build / Azure Linux Build -> Ubuntu Packaging]:
+      - 3.1: Configure and compile ZFS kernel modules (.ko) in Azure Linux and archive artifacts
+             to `wslc_bridge`.
+      - 3.2: Build ZFS userspace DEBs and package the pre-built kernel modules (.ko) into DEBs in
+             Ubuntu.
 
 .PARAMETER ZFS_TARGET
     ZFS source directory name or version tag to build. (Default: "zfs-2.4.4")
@@ -581,182 +582,109 @@ if ($existingDeb) {
     # Clean up previous bridge temporary files
     Remove-Item -Path "$HOST_BRIDGE\*" -Recurse -Force -ErrorAction SilentlyContinue
 
-    # ==========================================
-    # Launch & Prepare Azure3 Persistent Container
-    # ==========================================
-    Write-Host "=========================================="
-    Write-Host " [Host] Starting build container ($AZURE_CONTAINER)..."
-    Write-Host "=========================================="
-    wslc.exe rm -f $AZURE_CONTAINER 2>$null
-    $azureTmpfsArgs = @()
+    $step3TmpfsArgs = @()
     if ($UseTmpfs) {
-        $azureTmpfsArgs = @("--tmpfs", "/tmp:exec,rw,mode=1777")
-    }
-    wslc.exe run -d -u "${CURRENT_UID}:${CURRENT_GID}" `
-        $azureTmpfsArgs `
-        --volume="${HOST_DEB_DIR}:/host_deb" `
-        --volume="${HOST_BRIDGE}:/host_bridge" `
-        --name $AZURE_CONTAINER $IMAGE_AZURE_NAME tail -f /dev/null
-    if ($LASTEXITCODE -ne 0) {
-        Write-Error "Error: Failed to start build container '$AZURE_CONTAINER'."
-        exit $LASTEXITCODE
-    }
-
-    # ==========================================
-    # STEP 3.1: Define & Start Background Watcher Job
-    # ==========================================
-    Write-Host "=========================================="
-    Write-Host " [Host] Starting bridge watcher job in background..."
-    Write-Host "  Trigger side: $UBUNTU_CONTAINER ($IMAGE_UBUNTU_NAME)"
-    Write-Host "  Build side  : $AZURE_CONTAINER ($IMAGE_AZURE_NAME)"
-    Write-Host "=========================================="
-
-    $bridgeScript = {
-        param($bridgeDir,$azureContainer,$zfsSrcDir)
-
-        $jobFile  = Join-Path $bridgeDir "build.job"
-        $doneFile = Join-Path $bridgeDir "build.done"
-        $failFile = Join-Path $bridgeDir "build.failed"
-
-        while ($true) {
-            if (Test-Path $jobFile) {
-                Remove-Item -Force -ErrorAction SilentlyContinue $doneFile, $failFile, (Join-Path $bridgeDir "artifacts.tar")
-                try {
-                    # 1. Extract shared source from /host_bridge into Azure3 /tmp
-                    wslc.exe exec -w /tmp $azureContainer sh -c "rm -rf /tmp/$zfsSrcDir && mkdir -p /tmp/$zfsSrcDir && tar -xf /host_bridge/zfs_src.tar -C /tmp/$zfsSrcDir"
-                    if ($LASTEXITCODE -ne 0) { throw "Failed to extract zfs_src.tar on Azure3." }
-
-                    # 2. Run make modules in Azure3 container (GCC + BTF generation)
-                    wslc.exe exec -w "/tmp/$zfsSrcDir" $azureContainer sh -c "stdbuf -oL -eL /usr/bin/make -j`$(nproc) -C /tmp/$zfsSrcDir/module modules > /host_bridge/make_modules.log 2>&1"
-                    if ($LASTEXITCODE -ne 0) { throw "Failed to execute make modules on Azure3." }
-
-                    # 3. Extract artifacts (.ko, Module.symvers, modules.order) directly to /host_bridge
-                    wslc.exe exec -w "/tmp/$zfsSrcDir" $azureContainer sh -c "find module -type f \( -name '*.ko' -o -name 'Module.symvers' -o -name 'modules.order' \) | tar -cf /host_bridge/artifacts.tar -T -"
-                    if ($LASTEXITCODE -ne 0) { throw "Failed to create artifacts.tar." }
-
-                    # x. Debug: Output entire build directory in Azure3 to host
-                    #$cmdAzureDebug = "wslc.exe exec $azureContainer sh -c `"tar -czf - -C /tmp/$zfsSrcDir .`" > `"$bridgeDir/azure3_debug.tar.gz`""
-                    #cmd.exe /c $cmdAzureDebug
-
-                    # 4. Signal success AFTER artifacts.tar is fully created
-                    Remove-Item -Force $jobFile
-                    New-Item -ItemType File -Force -Path $doneFile | Out-Null
-                } catch {
-                    # Output internal state of Azure3 even on error
-                    #$cmdAzureDebug = "wslc.exe exec $azureContainer sh -c `"tar -czf - -C /tmp/$zfsSrcDir .`" > `"$bridgeDir/azure3_debug.tar.gz`""
-                    #cmd.exe /c $cmdAzureDebug 2>$null
-
-                    Remove-Item -Force -ErrorAction SilentlyContinue $jobFile
-                    New-Item -ItemType File -Force -Path $failFile | Out-Null
-                }
-            }
-            Start-Sleep -Milliseconds 250
-        }
-    }
-
-    # Start background job
-    $watcherJob = Start-Job -ScriptBlock $bridgeScript -ArgumentList $HOST_BRIDGE,$AZURE_CONTAINER,$ZFS_SRC_DIR
-    Start-Sleep -Milliseconds 500
-    if ($watcherJob.State -ne "Running") {
-        $jobErr = Receive-Job -Job $watcherJob -ErrorAction SilentlyContinue
-        Write-Error "Error: Failed to start bridge watcher job (State: $($watcherJob.State))`n$jobErr"
-        exit 1
+        $step3TmpfsArgs = @("--tmpfs", "/tmp:exec,rw,mode=1777")
     }
 
     try {
-        Write-Host " [Azure] Preparing kernel headers (/tmp/k-src_build) from *.deb..."
-        $azurePrepScript = ("set -e`n$extractKernelDebSnippet" -replace "`r`n", "`n")
-        wslc.exe exec $AZURE_CONTAINER sh -c $azurePrepScript
-        if ($LASTEXITCODE -ne 0) {
-            Write-Error "Error: Failed to extract kernel DEBs in $AZURE_CONTAINER."
-            exit $LASTEXITCODE
-        }
-
         Write-Host "=========================================="
-        Write-Host " STEP 3.2: Running ZFS DEB Build ($UBUNTU_CONTAINER Trigger -> $AZURE_CONTAINER Build)"
+        Write-Host " STEP 3.1: Configuring & Building ZFS Kernel Modules ($IMAGE_AZURE_NAME)"
         Write-Host "=========================================="
 
-        $stepDebScript = @"
+        $step3aScript = @"
 set -e
 
 $extractKernelDebSnippet
 
-# 2. Extract ZFS source and run configure
-rm -rf /tmp/`${ZFS_SRC_DIR} && mkdir -p /tmp/`${ZFS_SRC_DIR}
-tar xfz /host_src/`${ZFS_SRC_DIR}.tar.gz -C /tmp/`${ZFS_SRC_DIR} --strip-components=1
-cd /tmp/`${ZFS_SRC_DIR}
+rm -rf "/tmp/`${ZFS_SRC_DIR}" && mkdir -p "/tmp/`${ZFS_SRC_DIR}"
+tar xfz "/host_src/`${ZFS_SRC_DIR}.tar.gz" -C "/tmp/`${ZFS_SRC_DIR}" --strip-components=1
+cd "/tmp/`${ZFS_SRC_DIR}"
 
-# Apply patch (lowercase KVERS in contrib/debian/rules.in)
-#
-# WHY THIS PATCH IS NEEDED:
-# 1. Debian packaging rules strictly require package names and version fields to be in lowercase.
-#    Since WSL2 kernel release strings contain uppercase letters (e.g., "microsoft-standard-WSL2"),
-#    they must be lowercased during package generation to avoid dpkg validation errors.
-# 2. In this cross-container build architecture, actual kernel module compilation must be offloaded
-#    from the Ubuntu container to the Azure container.
-#
-# WHAT THIS PATCH DOES:
-# 1. Introduces KVERS_LOWER to ensure all generated Debian control and package filenames use lowercase kernel versions.
-# 2. Replaces the local 'make modules' invocation with an IPC bridge process:
-#    - Archives ZFS/kernel sources to the shared /host_bridge directory.
-#    - Signals the host watcher job by creating 'build.job'.
-#    - Polls for completion ('build.done') from the Azure build container.
-#    - Extracts the compiled artifacts (.ko files) back into the working directory upon completion.
+./configure \
+	--prefix=/usr \
+	--sysconfdir=/etc \
+	--libdir=/lib \
+	--includedir=/usr/include \
+	--datarootdir=/usr/share \
+	--enable-linux-builtin=no \
+	--with-config=kernel \
+	--with-linux="`${LOCAL_KSRC}" \
+	--with-linux-obj="`${LOCAL_KSRC}" \
+	--with-vendor=ubuntu
+
+[ -x scripts/make_gitrev.sh ] && sh scripts/make_gitrev.sh
+make -j`$(nproc) -C module modules
+find module -type f \( -name '*.ko' -o -name 'Module.symvers' -o -name 'modules.order' \) | tar -cf /host_bridge/artifacts.tar -T -
+"@
+
+        wslc.exe run --rm -u "${CURRENT_UID}:${CURRENT_GID}" `
+            $step3TmpfsArgs `
+            -e ZFS_SRC_DIR="$ZFS_SRC_DIR" `
+            --volume="${HOST_WORK_DIR}:/host_src" `
+            --volume="${HOST_DEB_DIR}:/host_deb" `
+            --volume="${HOST_BRIDGE}:/host_bridge" `
+            -w /tmp `
+            $IMAGE_AZURE_NAME `
+            sh -c ($step3aScript -replace "`r`n", "`n")
+
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "Error: STEP 3.1 (Azure3 ZFS module build) failed with exit code $LASTEXITCODE."
+            exit $LASTEXITCODE
+        }
+
+        Write-Host "=========================================="
+        Write-Host " STEP 3.2: Packaging ZFS DEBs ($IMAGE_UBUNTU_NAME)"
+        Write-Host "=========================================="
+
+        $step3bScript = @'
+set -e
+
+rm -rf "/tmp/${ZFS_SRC_DIR}" && mkdir -p "/tmp/${ZFS_SRC_DIR}"
+tar xfz "/host_src/${ZFS_SRC_DIR}.tar.gz" -C "/tmp/${ZFS_SRC_DIR}" --strip-components=1
+cd "/tmp/${ZFS_SRC_DIR}"
+
+# Apply patch (lowercase KVERS in contrib/debian/rules.in and consume pre-built module artifacts)
 patch -p0 << 'EOF'
 --- contrib/debian/rules.in
 +++ contrib/debian/rules.in
 @@ -13,8 +13,9 @@
  ifndef KVERS
- KVERS=`$(shell uname -r)
+ KVERS=$(shell uname -r)
  endif
-+KVERS_LOWER=`$(shell echo `$(KVERS) | tr '[:upper:]' '[:lower:]')
++KVERS_LOWER=$(shell echo $(KVERS) | tr '[:upper:]' '[:lower:]')
  
--non_epoch_version=`$(shell echo `$(KVERS) | perl -pe 's/^\d+://')
-+non_epoch_version=`$(shell echo `$(KVERS) | perl -pe 's/^\d+://; `$`$_ = lc')
+-non_epoch_version=$(shell echo $(KVERS) | perl -pe 's/^\d+://')
++non_epoch_version=$(shell echo $(KVERS) | perl -pe 's/^\d+://; $$_ = lc')
  PACKAGE=openzfs-zfs
- pmodules = `$(PACKAGE)-modules-`$(non_epoch_version)
+ pmodules = $(PACKAGE)-modules-$(non_epoch_version)
  
-@@ -172,9 +173,10 @@
+@@ -172,8 +173,9 @@
  override_dh_prep-deb-files:
- 	for templ in `$(wildcard `$(CURDIR)/debian/*_KVERS_*.in); do \
- 		sed -e 's/##KVERS##/`$(KVERS)/g ; s/#KVERS#/`$(KVERS)/g ; s/_KVERS_/`$(KVERS)/g ; s/##KDREV##/`$(KDREV)/g ; s/#KDREV#/`$(KDREV)/g ; s/_KDREV_/`$(KDREV)/g ; s/_ARCH_/`$(DEB_HOST_ARCH)/' \
--		< `$`$templ > ``echo `$`$templ | sed -e 's/_KVERS_/`$(KVERS)/g ; s/_ARCH_/`$(DEB_HOST_ARCH)/g ; s/\.in`$$//'`` ; \
-+		< `$`$templ > ``echo `$`$templ | sed -e 's/_KVERS_/`$(KVERS_LOWER)/g ; s/_ARCH_/`$(DEB_HOST_ARCH)/g ; s/\.in`$`$//'`` ; \
+ 	for templ in $(wildcard $(CURDIR)/debian/*_KVERS_*.in); do \
+ 		sed -e 's/##KVERS##/$(KVERS)/g ; s/#KVERS#/$(KVERS)/g ; s/_KVERS_/$(KVERS)/g ; s/##KDREV##/$(KDREV)/g ; s/#KDREV#/$(KDREV)/g ; s/_KDREV_/$(KDREV)/g ; s/_ARCH_/$(DEB_HOST_ARCH)/' \
+-		< $$templ > `echo $$templ | sed -e 's/_KVERS_/$(KVERS)/g ; s/_ARCH_/$(DEB_HOST_ARCH)/g ; s/\.in$$//'` ; \
++		< $$templ > `echo $$templ | sed -e 's/_KVERS_/$(KVERS_LOWER)/g ; s/_ARCH_/$(DEB_HOST_ARCH)/g ; s/\.in$$//'` ; \
  	done
--	sed -e 's/##KVERS##/`$(KVERS)/g ; s/#KVERS#/`$(KVERS)/g ; s/_KVERS_/`$(KVERS)/g ; s/##KDREV##/`$(KDREV)/g ; s/#KDREV#/`$(KDREV)/g ; s/_KDREV_/`$(KDREV)/g ; s/_ARCH_/`$(DEB_HOST_ARCH)/g' \
-+	sed -e 's/##KVERS##/`$(KVERS)/g ; s/#KVERS#/`$(KVERS)/g ; s/_KVERS_/`$(KVERS_LOWER)/g ; s/##KDREV##/`$(KDREV)/g ; s/#KDREV#/`$(KDREV)/g ; s/_KDREV_/`$(KDREV)/g ; s/_ARCH_/`$(DEB_HOST_ARCH)/g' \
+-	sed -e 's/##KVERS##/$(KVERS)/g ; s/#KVERS#/$(KVERS)/g ; s/_KVERS_/$(KVERS)/g ; s/##KDREV##/$(KDREV)/g ; s/#KDREV#/$(KDREV)/g ; s/_KDREV_/$(KDREV)/g ; s/_ARCH_/$(DEB_HOST_ARCH)/g' \
++	sed -e 's/##KVERS##/$(KVERS)/g ; s/#KVERS#/$(KVERS)/g ; s/_KVERS_/$(KVERS_LOWER)/g ; s/##KDREV##/$(KDREV)/g ; s/#KDREV#/$(KDREV)/g ; s/_KDREV_/$(KDREV)/g ; s/_ARCH_/$(DEB_HOST_ARCH)/g' \
  	< debian/control.modules.in > debian/control
 +	sed -i -E 's/linux-image-[^,]+(\s*\|\s*raspberrypi-kernel)?\s*,?//g' debian/control
-
- override_dh_configure_modules: override_dh_configure_modules_stamp
-@@ -190,7 +192,29 @@
-        dh_testroot
-        dh_prep
-
--	`$(MAKE) `$(NJOBS) -C `$(CURDIR)/module modules
-+	@echo "[Trigger] Exporting source archives to shared area..."
-+	tar -cf /host_bridge/zfs_src.tar -C `$(CURDIR) .
-+	@echo "[Trigger] Issuing build request (build.job) to host..."
-+	rm -f /host_bridge/build.done /host_bridge/build.failed
-+	touch /host_bridge/build.job
-+	while true; do \
-+		if [ -f /host_bridge/build.done ]; then \
-+			echo '#' ; \
-+			echo "[Trigger] Module build completed on Azure3."; \
-+			break; \
-+		fi; \
-+		if [ -f /host_bridge/build.failed ]; then \
-+			echo '#' ; \
-+			echo "[ERROR] Build on Azure3 failed." >&2; \
-+			cat /host_bridge/make_modules.log >&2; \
-+			exit 1; \
-+		fi; \
-+		echo -n '#' ; \
-+		sleep 1; \
-+	done
-+	cat /host_bridge/make_modules.log
-+	@echo "[Trigger] Extracting build artifacts..."
-+	tar -xf /host_bridge/artifacts.tar -C `$(CURDIR)
+ 
+@@ -185,11 +187,11 @@
+ 		--with-linux-obj=$(KOBJ)
+ 	touch override_dh_configure_modules_stamp
+ 
+-override_dh_binary-modules: override_dh_prep-deb-files override_dh_configure_modules
++override_dh_binary-modules: override_dh_prep-deb-files
+ 	dh_testdir
+ 	dh_testroot
+ 	dh_prep
+ 
+-	$(MAKE) $(NJOBS) -C $(CURDIR)/module modules
++	tar -xf /host_bridge/artifacts.tar -C $(CURDIR)
+ 
+ 	dh_install -p${pmodules}
 EOF
 
 ./configure \
@@ -766,51 +694,30 @@ EOF
 	--includedir=/usr/include \
 	--datarootdir=/usr/share \
 	--enable-linux-builtin=no \
-	--with-linux="`${LOCAL_KSRC}" \
-	--with-linux-obj="`${LOCAL_KSRC}" \
+	--with-config=user \
 	--with-vendor=ubuntu
 
-# 3. Create packages (Azure3 module build is automatically triggered via rules.in)
-#trap 'echo "[Debug] Archiving current directory to /host_bridge/debug_zfs.tar.gz..."; tar -czf /host_bridge/debug_zfs.tar.gz -C /tmp/`${ZFS_SRC_DIR} . 2>/dev/null || true' EXIT
-
-make -j`$(nproc) KSRC=/tmp/k-src_build KOBJ=/tmp/k-src_build native-deb-utils native-deb-kmod
+make -j$(nproc) native-deb-utils
+make -j$(nproc) native-deb-kmod
 cp -f ../*.deb /host_deb/
-
-"@
-
-        $currentJob = Get-Job -Id $watcherJob.Id
-        Write-Host " [Host] Current watcher job state: $($currentJob.State)"
-
-        $stepDebTmpfsArgs = @()
-        if ($UseTmpfs) {
-            $stepDebTmpfsArgs = @("--tmpfs", "/tmp:exec,rw,mode=1777")
-        }
+'@
 
         wslc.exe run --rm -i -u "${CURRENT_UID}:${CURRENT_GID}" `
-            $stepDebTmpfsArgs `
+            $step3TmpfsArgs `
             -e ZFS_SRC_DIR="$ZFS_SRC_DIR" `
             --volume="${HOST_WORK_DIR}:/host_src" `
             --volume="${HOST_DEB_DIR}:/host_deb" `
             --volume="${HOST_BRIDGE}:/host_bridge" `
             -w /tmp `
-            $IMAGE_UBUNTU_NAME sh -c $stepDebScript
+            $IMAGE_UBUNTU_NAME sh -c ($step3bScript -replace "`r`n", "`n")
 
         if ($LASTEXITCODE -ne 0) {
-            Write-Error "Error: STEP 3 (ZFS DEB build) failed with exit code $LASTEXITCODE."
+            Write-Error "Error: STEP 3.2 (Ubuntu ZFS DEB packaging) failed with exit code $LASTEXITCODE."
             exit $LASTEXITCODE
         }
 
     } finally {
-        # ==========================================
-        # Post-processing: Stop Background Watcher Job
-        # ==========================================
-        Write-Host "=========================================="
-        Write-Host " Cleanup: Stopping watcher job and containers..."
-        Write-Host "=========================================="
-        Stop-Job $watcherJob -ErrorAction SilentlyContinue
-        Remove-Job $watcherJob -ErrorAction SilentlyContinue
         Remove-Item -Path "$HOST_BRIDGE\*" -Recurse -Force -ErrorAction SilentlyContinue
-        wslc.exe rm -f $AZURE_CONTAINER 2>$null
     }
 }
 
