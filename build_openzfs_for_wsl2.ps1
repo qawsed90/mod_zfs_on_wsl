@@ -504,7 +504,7 @@ Write-Host "=========================================="
 $Z_VER_STRING =$ZFS_SRC_DIR -split '-' | Select-Object -Last 1
 
 # Check for existing zfs RPM files matching the current kernel version
-$existingZfsRpm = Get-ChildItem -Path $HOST_RPM_DIR -Filter "*zfs-*$Z_VER_STRING*${K_VER_STRING}_*.rpm" -ErrorAction SilentlyContinue
+$existingZfsRpm = Get-ChildItem -Path $HOST_RPM_DIR -Filter "*zfs-*$K_VER_STRING*${Z_VER_STRING}_*.rpm" -ErrorAction SilentlyContinue
 
 if (-not $BuildRpm) {
     Write-Host "Skipping ZFS RPM build because -BuildRpm switch was not specified."
@@ -574,7 +574,7 @@ Write-Host " STEP 3: ZFS DEB Build (wslc session 3)"
 Write-Host "=========================================="
 
 $Z_VER_STRING = ($ZFS_SRC_DIR -split '-')[-1]
-$existingDeb  = Get-ChildItem -Path $HOST_DEB_DIR -Filter "*zfs-*$Z_VER_STRING*${K_VER_STRING}-*.deb" -ErrorAction SilentlyContinue
+$existingDeb  = Get-ChildItem -Path $HOST_DEB_DIR -Filter "*zfs-*$K_VER_STRING*${Z_VER_STRING}-*.deb" -ErrorAction SilentlyContinue
 
 if ($existingDeb) {
     Write-Host "Skipping ZFS DEB build because matching DEB already exists in $HOST_DEB_DIR."
