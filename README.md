@@ -8,16 +8,16 @@ A toolkit for automatically building and deploying **OpenZFS kernel modules** an
 
 In WSL2, toolchain mismatches (such as GCC version disparities or BTF symbol information differences) between the kernel and modules often result in errors when running standard commands like `modprobe zfs`.
 
-This project solves this issue by using a **cross-container IPC architecture** that combines toolchains from the WSL2 base system (Azure Linux / Mariner) and Ubuntu. This ensures that the generated ZFS modules and packages are perfectly aligned with the active WSL2 kernel.
+This project solves this issue by using a **sequential cross-container build architecture** that combines toolchains from the WSL2 base system (Azure Linux / Mariner) and Ubuntu, while synchronizing `.BTF` metadata against the active kernel (`/sys/kernel/btf/vmlinux`). This ensures that the generated ZFS modules and packages are perfectly aligned with the running WSL2 kernel.
 
 ---
 
 ## Key Features
 
-1. **Cross-Container IPC Architecture**
-   * **Azure Linux 3.0 Container**: Handles the generation of the `kernel-devel` RPM from the official WSL2 kernel source and compiles the ZFS kernel module (`.ko`).
-   * **Ubuntu 26.04 Container**: Manages Debian package (DEB) metadata processing and packaging.
-   * A background job running on the host (PowerShell) synchronizes build requests and artifacts between containers in real time via a shared directory (`wslc_bridge`).
+1. **Sequential Cross-Container Build Architecture**
+   * **Azure Linux 3.0 Container**: Stages `linux-headers` and `linux-image-dbg` DEB artifacts (and builds `kernel-devel` / `kernel-debuginfo` RPMs when `-BuildRpm` is set) from the official WSL2 kernel source, and runs both `./configure --with-config=kernel` and ZFS kernel module (`.ko`) compilation using the matching GCC toolchain.
+   * **Ubuntu 26.04 Container**: Packages the staged kernel DEBs, builds ZFS userspace DEBs (`native-deb-utils`), and packages the pre-built ZFS kernel modules (`.ko`) into DEBs (`native-deb-kmod`).
+   * Intermediate artifacts (`kdeb_stage.tar`, `artifacts.tar`) are handed off sequentially between ephemeral containers via the shared host directory (`wslc_bridge`), without persistent containers or background polling jobs.
 2. **Automatic Kernel Version Tracking**
    * Dynamically checks the running WSL2 kernel version (`wsl --system uname -r`) and builds modules from the appropriate kernel source.
 3. **Skip Logic (Idempotency)**
@@ -69,6 +69,7 @@ wsl --shutdown
 
 * **Windows 11** (WSL2 environment)
 * **wslc.exe** installed and available in path
+* Kernel and OpenZFS source tarballs placed in the repository working directory (e.g., `WSL2-Linux-Kernel-linux-msft-wsl-<version>.tar.gz`, `zfs-2.4.4.tar.gz`)
 * Required container images pre-built:
   * `wslkernelbuilder:3.0` (Azure Linux 3.0 base)
   * `ubuntubuilder:26.0` (Ubuntu 26.04 base)
@@ -129,8 +130,8 @@ When the build completes, packages are output to the `pkg_output` folder in the 
 
 ```text
 pkg_output/
-├── deb/    # Generated .deb packages
-└── rpm/    # Generated .rpm packages
+├── deb/    # Generated ZFS .deb packages (plus build-time linux-headers / linux-image-dbg .deb packages)
+└── rpm/    # Generated .rpm packages (when -BuildRpm is specified)
 ```
 
 ### Example Package Installation (Ubuntu / Debian)
