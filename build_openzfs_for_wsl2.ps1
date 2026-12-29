@@ -124,41 +124,41 @@ $CURRENT_UID = 1000
 $CURRENT_GID = 1000
 
 # Common shell snippet: Extract kernel RPMs and setup /tmp/k-src_build structure
-$extractKernelSrcSnippet = @"
+$extractKernelSrcSnippet = @'
 # 1. Identify kernel RPM files in /host_rpm matching the exact kernel version ($K_VERSION)
-DEVEL_RPM=`$(ls /host_rpm/kernel-devel-${K_VERSION}_*.rpm 2>/dev/null | head -n1)
-DEBUGINFO_RPM=`$(ls /host_rpm/kernel-debuginfo-${K_VERSION}_*.rpm 2>/dev/null | head -n1)
+DEVEL_RPM=$(ls /host_rpm/kernel-devel-${K_VERSION}_*.rpm 2>/dev/null | head -n1)
+DEBUGINFO_RPM=$(ls /host_rpm/kernel-debuginfo-${K_VERSION}_*.rpm 2>/dev/null | head -n1)
 
-if [ -z "`${DEVEL_RPM}" ] || [ -z "`${DEBUGINFO_RPM}" ]; then
+if [ -z "${DEVEL_RPM}" ] || [ -z "${DEBUGINFO_RPM}" ]; then
 	echo "Error: Required kernel RPMs were not found in /host_rpm."
 	exit 1
 fi
 
 # 2. Extract cpio locally in container (/tmp)
 TMP_EXTRACT=/tmp/k-src_extract
-rm -rf "`${TMP_EXTRACT}"
-mkdir -p "`${TMP_EXTRACT}"
+rm -rf "${TMP_EXTRACT}"
+mkdir -p "${TMP_EXTRACT}"
 
-cd "`${TMP_EXTRACT}"
-rpm2cpio "`${DEVEL_RPM}" | cpio -idm > /dev/null 2>&1
-rpm2cpio "`${DEBUGINFO_RPM}" | cpio -idm "*/vmlinux" > /dev/null 2>&1
+cd "${TMP_EXTRACT}"
+rpm2cpio "${DEVEL_RPM}" | cpio -idm > /dev/null 2>&1
+rpm2cpio "${DEBUGINFO_RPM}" | cpio -idm "*/vmlinux" > /dev/null 2>&1
 
-KSRC_TMP=`$(ls -d "`${TMP_EXTRACT}"/usr/src/kernels/* 2>/dev/null | head -n1)
-KVER=`$(basename "`${KSRC_TMP}")
-echo "Detected Kernel Version from RPM: `${KVER}"
+KSRC_TMP=$(ls -d "${TMP_EXTRACT}"/usr/src/kernels/* 2>/dev/null | head -n1)
+KVER=$(basename "${KSRC_TMP}")
+echo "Detected Kernel Version from RPM: ${KVER}"
 
 # 3. Copy kernel source into /tmp
 LOCAL_KSRC=/tmp/k-src_build
-rm -rf "`${LOCAL_KSRC}"
-mkdir -p "`${LOCAL_KSRC}"
-cp -rf "`${KSRC_TMP}"/* "`${LOCAL_KSRC}/"
-find "`${TMP_EXTRACT}" -name vmlinux -exec cp -f {} "`${LOCAL_KSRC}/" \;
+rm -rf "${LOCAL_KSRC}"
+mkdir -p "${LOCAL_KSRC}"
+cp -rf "${KSRC_TMP}"/* "${LOCAL_KSRC}/"
+find "${TMP_EXTRACT}" -name vmlinux -exec cp -f {} "${LOCAL_KSRC}/" \;
 
 # Ensure .BTF matches the running kernel's exact type ordering (after verifying identical layouts)
 if [ -r /sys/kernel/btf/vmlinux ] && command -v objcopy >/dev/null 2>&1; then
 	if command -v pahole >/dev/null 2>&1; then
 		pahole -E -F btf --sort /sys/kernel/btf/vmlinux > /tmp/btf_sys.sort
-		pahole -E -F btf --sort "`${LOCAL_KSRC}/vmlinux" > /tmp/btf_built.sort
+		pahole -E -F btf --sort "${LOCAL_KSRC}/vmlinux" > /tmp/btf_built.sort
 		if ! cmp -s /tmp/btf_sys.sort /tmp/btf_built.sort; then
 			echo "Error: Struct layouts differ between running /sys/kernel/btf/vmlinux and built vmlinux." >&2
 			rm -f /tmp/btf_sys.sort /tmp/btf_built.sort
@@ -166,92 +166,92 @@ if [ -r /sys/kernel/btf/vmlinux ] && command -v objcopy >/dev/null 2>&1; then
 		fi
 		rm -f /tmp/btf_sys.sort /tmp/btf_built.sort
 	fi
-	objcopy --remove-section .BTF "`${LOCAL_KSRC}/vmlinux"
-	objcopy --add-section .BTF=/sys/kernel/btf/vmlinux "`${LOCAL_KSRC}/vmlinux"
+	objcopy --remove-section .BTF "${LOCAL_KSRC}/vmlinux"
+	objcopy --add-section .BTF=/sys/kernel/btf/vmlinux "${LOCAL_KSRC}/vmlinux"
 fi
 
-export KSRC="`${LOCAL_KSRC}"
-export KOBJ="`${LOCAL_KSRC}"
+export KSRC="${LOCAL_KSRC}"
+export KOBJ="${LOCAL_KSRC}"
 
-# 4. Create build and source structure in /tmp/lib/modules/`${KVER}/
-TMP_MODULES_DIR="/tmp/lib/modules/`${KVER}"
-rm -rf "`${TMP_MODULES_DIR}"
-mkdir -p "`${TMP_MODULES_DIR}"
-ln -snf "`${LOCAL_KSRC}" "`${TMP_MODULES_DIR}/build"
-ln -snf "`${LOCAL_KSRC}" "`${TMP_MODULES_DIR}/source"
+# 4. Create build and source structure in /tmp/lib/modules/${KVER}/
+TMP_MODULES_DIR="/tmp/lib/modules/${KVER}"
+rm -rf "${TMP_MODULES_DIR}"
+mkdir -p "${TMP_MODULES_DIR}"
+ln -snf "${LOCAL_KSRC}" "${TMP_MODULES_DIR}/build"
+ln -snf "${LOCAL_KSRC}" "${TMP_MODULES_DIR}/source"
 
 # Remove temporary extraction directory
-rm -rf "`${TMP_EXTRACT}"
-"@
+rm -rf "${TMP_EXTRACT}"
+'@
 
 # Common shell snippet: Extract kernel DEBs and setup /tmp/k-src_build structure
-$extractKernelDebSnippet = @"
+$extractKernelDebSnippet = @'
 # 1. Identify kernel DEB files in /host_deb matching the exact kernel release ($K_RELEASE_LOWER)
-HEADERS_DEB=`$(ls /host_deb/linux-headers-${K_RELEASE_LOWER}_${K_VERSION}-*.deb 2>/dev/null | head -n1)
-DBG_DEB=`$(ls /host_deb/linux-image-${K_RELEASE_LOWER}-dbg_${K_VERSION}-*.deb 2>/dev/null | head -n1)
+HEADERS_DEB=$(ls /host_deb/linux-headers-${K_RELEASE_LOWER}_${K_VERSION}-*.deb 2>/dev/null | head -n1)
+DBG_DEB=$(ls /host_deb/linux-image-${K_RELEASE_LOWER}-dbg_${K_VERSION}-*.deb 2>/dev/null | head -n1)
 
-if [ -z "`${HEADERS_DEB}" ] || [ -z "`${DBG_DEB}" ]; then
+if [ -z "${HEADERS_DEB}" ] || [ -z "${DBG_DEB}" ]; then
 	echo "Error: Required kernel DEBs (linux-headers / linux-image-dbg) were not found in /host_deb."
 	exit 1
 fi
 
 # 2. Extract DEBs locally in container (/tmp)
 TMP_EXTRACT=/tmp/k-src_extract
-rm -rf "`${TMP_EXTRACT}"
-mkdir -p "`${TMP_EXTRACT}"
+rm -rf "${TMP_EXTRACT}"
+mkdir -p "${TMP_EXTRACT}"
 
 extract_deb_data() {
-	DEB_FILE="`$1"
-	DEST_DIR="`$2"
+	DEB_FILE="$1"
+	DEST_DIR="$2"
 	shift 2
 	if command -v dpkg-deb >/dev/null 2>&1; then
-		if [ "`$#" -eq 0 ]; then
-			dpkg-deb -x "`${DEB_FILE}" "`${DEST_DIR}"
+		if [ "$#" -eq 0 ]; then
+			dpkg-deb -x "${DEB_FILE}" "${DEST_DIR}"
 		else
-			dpkg-deb --fsys-tarfile "`${DEB_FILE}" | tar -xf - -C "`${DEST_DIR}" "`$@"
+			dpkg-deb --fsys-tarfile "${DEB_FILE}" | tar -xf - -C "${DEST_DIR}" "$@"
 		fi
 	else
-		DATA_MEM=`$(ar t "`${DEB_FILE}" | grep '^data\.tar' | head -n1)
-		case "`${DATA_MEM}" in
-			*.zst) ar p "`${DEB_FILE}" "`${DATA_MEM}" | zstd -dc  | tar -xf - -C "`${DEST_DIR}" "`$@" ;;
-			*.xz)  ar p "`${DEB_FILE}" "`${DATA_MEM}" | xz -dc    | tar -xf - -C "`${DEST_DIR}" "`$@" ;;
-			*.gz)  ar p "`${DEB_FILE}" "`${DATA_MEM}" | gzip -dc  | tar -xf - -C "`${DEST_DIR}" "`$@" ;;
-			*.bz2) ar p "`${DEB_FILE}" "`${DATA_MEM}" | bzip2 -dc | tar -xf - -C "`${DEST_DIR}" "`$@" ;;
-			*.tar) ar p "`${DEB_FILE}" "`${DATA_MEM}"             | tar -xf - -C "`${DEST_DIR}" "`$@" ;;
-			*) echo "Error: Unsupported .deb data member '`${DATA_MEM}' in `${DEB_FILE}." >&2; exit 1 ;;
+		DATA_MEM=$(ar t "${DEB_FILE}" | grep '^data\.tar' | head -n1)
+		case "${DATA_MEM}" in
+			*.zst) ar p "${DEB_FILE}" "${DATA_MEM}" | zstd -dc  | tar -xf - -C "${DEST_DIR}" "$@" ;;
+			*.xz)  ar p "${DEB_FILE}" "${DATA_MEM}" | xz -dc    | tar -xf - -C "${DEST_DIR}" "$@" ;;
+			*.gz)  ar p "${DEB_FILE}" "${DATA_MEM}" | gzip -dc  | tar -xf - -C "${DEST_DIR}" "$@" ;;
+			*.bz2) ar p "${DEB_FILE}" "${DATA_MEM}" | bzip2 -dc | tar -xf - -C "${DEST_DIR}" "$@" ;;
+			*.tar) ar p "${DEB_FILE}" "${DATA_MEM}"             | tar -xf - -C "${DEST_DIR}" "$@" ;;
+			*) echo "Error: Unsupported .deb data member '${DATA_MEM}' in ${DEB_FILE}." >&2; exit 1 ;;
 		esac
 	fi
 }
 
-extract_deb_data "`${HEADERS_DEB}" "`${TMP_EXTRACT}"
-extract_deb_data "`${DBG_DEB}" "`${TMP_EXTRACT}" --wildcards '*/vmlinux'
+extract_deb_data "${HEADERS_DEB}" "${TMP_EXTRACT}"
+extract_deb_data "${DBG_DEB}" "${TMP_EXTRACT}" --wildcards '*/vmlinux'
 
-KSRC_TMP=`$(ls -d "`${TMP_EXTRACT}"/usr/src/linux-headers-* 2>/dev/null | head -n1)
-if [ -z "`${KSRC_TMP}" ]; then
-	echo "Error: Failed to locate usr/src/linux-headers-* inside `${HEADERS_DEB}."
+KSRC_TMP=$(ls -d "${TMP_EXTRACT}"/usr/src/linux-headers-* 2>/dev/null | head -n1)
+if [ -z "${KSRC_TMP}" ]; then
+	echo "Error: Failed to locate usr/src/linux-headers-* inside ${HEADERS_DEB}."
 	exit 1
 fi
-KVER=`$(basename "`${KSRC_TMP}" | sed 's/^linux-headers-//')
-echo "Detected Kernel Version from DEB: `${KVER}"
+KVER=$(basename "${KSRC_TMP}" | sed 's/^linux-headers-//')
+echo "Detected Kernel Version from DEB: ${KVER}"
 
 # 3. Copy kernel headers/build artifacts into /tmp/k-src_build (including dotfiles like .config)
 LOCAL_KSRC=/tmp/k-src_build
-rm -rf "`${LOCAL_KSRC}"
-mkdir -p "`${LOCAL_KSRC}"
-cp -a "`${KSRC_TMP}/." "`${LOCAL_KSRC}/"
+rm -rf "${LOCAL_KSRC}"
+mkdir -p "${LOCAL_KSRC}"
+cp -a "${KSRC_TMP}/." "${LOCAL_KSRC}/"
 
-VMLINUX_BIN=`$(find "`${TMP_EXTRACT}/usr/lib/debug" -name vmlinux -type f 2>/dev/null | head -n1)
-if [ -z "`${VMLINUX_BIN}" ]; then
-	echo "Error: Failed to locate vmlinux inside `${DBG_DEB}."
+VMLINUX_BIN=$(find "${TMP_EXTRACT}/usr/lib/debug" -name vmlinux -type f 2>/dev/null | head -n1)
+if [ -z "${VMLINUX_BIN}" ]; then
+	echo "Error: Failed to locate vmlinux inside ${DBG_DEB}."
 	exit 1
 fi
-cp -f "`${VMLINUX_BIN}" "`${LOCAL_KSRC}/vmlinux"
+cp -f "${VMLINUX_BIN}" "${LOCAL_KSRC}/vmlinux"
 
 # Ensure .BTF matches the running kernel's exact type ordering (after verifying identical layouts)
 if [ -r /sys/kernel/btf/vmlinux ] && command -v objcopy >/dev/null 2>&1; then
 	if command -v pahole >/dev/null 2>&1; then
 		pahole -E -F btf --sort /sys/kernel/btf/vmlinux > /tmp/btf_sys.sort
-		pahole -E -F btf --sort "`${LOCAL_KSRC}/vmlinux" > /tmp/btf_built.sort
+		pahole -E -F btf --sort "${LOCAL_KSRC}/vmlinux" > /tmp/btf_built.sort
 		if ! cmp -s /tmp/btf_sys.sort /tmp/btf_built.sort; then
 			echo "Error: Struct layouts differ between running /sys/kernel/btf/vmlinux and built vmlinux." >&2
 			rm -f /tmp/btf_sys.sort /tmp/btf_built.sort
@@ -259,23 +259,23 @@ if [ -r /sys/kernel/btf/vmlinux ] && command -v objcopy >/dev/null 2>&1; then
 		fi
 		rm -f /tmp/btf_sys.sort /tmp/btf_built.sort
 	fi
-	objcopy --remove-section .BTF "`${LOCAL_KSRC}/vmlinux"
-	objcopy --add-section .BTF=/sys/kernel/btf/vmlinux "`${LOCAL_KSRC}/vmlinux"
+	objcopy --remove-section .BTF "${LOCAL_KSRC}/vmlinux"
+	objcopy --add-section .BTF=/sys/kernel/btf/vmlinux "${LOCAL_KSRC}/vmlinux"
 fi
 
-export KSRC="`${LOCAL_KSRC}"
-export KOBJ="`${LOCAL_KSRC}"
+export KSRC="${LOCAL_KSRC}"
+export KOBJ="${LOCAL_KSRC}"
 
-# 4. Create build and source structure in /tmp/lib/modules/`${KVER}/
-TMP_MODULES_DIR="/tmp/lib/modules/`${KVER}"
-rm -rf "`${TMP_MODULES_DIR}"
-mkdir -p "`${TMP_MODULES_DIR}"
-ln -snf "`${LOCAL_KSRC}" "`${TMP_MODULES_DIR}/build"
-ln -snf "`${LOCAL_KSRC}" "`${TMP_MODULES_DIR}/source"
+# 4. Create build and source structure in /tmp/lib/modules/${KVER}/
+TMP_MODULES_DIR="/tmp/lib/modules/${KVER}"
+rm -rf "${TMP_MODULES_DIR}"
+mkdir -p "${TMP_MODULES_DIR}"
+ln -snf "${LOCAL_KSRC}" "${TMP_MODULES_DIR}/build"
+ln -snf "${LOCAL_KSRC}" "${TMP_MODULES_DIR}/source"
 
 # Remove temporary extraction directory
-rm -rf "`${TMP_EXTRACT}"
-"@
+rm -rf "${TMP_EXTRACT}"
+'@
 
 Write-Host "=========================================="
 Write-Host " STEP 1: Kernel Build (wslc session 1)"
@@ -301,7 +301,7 @@ if (-not $needKernelRpm -and -not $needKernelDeb) {
     }
     $buildKdebFlag = if ($needKernelDeb) { "1" } else { "0" }
     $buildKrpmFlag = if ($needKernelRpm) { "1" } else { "0" }
-    $step1Script = @"
+    $step1Script = @'
 set -xe
 
 rm -rf /tmp/build_kernel /tmp/kdeb_stage
@@ -312,47 +312,47 @@ cd /tmp/build_kernel/${KERNEL_SRC_DIR}
 zcat /proc/config.gz > .config
 make olddefconfig LOCALVERSION=
 
-if [ "${buildKdebFlag}" = "1" ]; then
-    make -j`$(nproc) all LOCALVERSION=
+if [ "${BUILD_KDEB}" = "1" ]; then
+    make -j$(nproc) all LOCALVERSION=
 
     cat << 'EOF_STAGE' > /tmp/stage_kdeb.sh
 #!/bin/sh
 set -eu
 
 STAGE_ROOT="/tmp/kdeb_stage"
-HDR_STAGE="`${STAGE_ROOT}/headers"
-DBG_STAGE="`${STAGE_ROOT}/dbg"
+HDR_STAGE="${STAGE_ROOT}/headers"
+DBG_STAGE="${STAGE_ROOT}/dbg"
 
-echo "`${KERNELRELEASE}" > "`${STAGE_ROOT}/kernel.release"
+echo "${KERNELRELEASE}" > "${STAGE_ROOT}/kernel.release"
 
 # 1. Stage linux-headers (force CC=HOSTCC so install-extmod-build never rebuilds host tools)
-mkdir -p "`${HDR_STAGE}/usr/src/linux-headers-`${KERNELRELEASE}"
-CC="`${HOSTCC}" "`${srctree}/scripts/package/install-extmod-build" "`${HDR_STAGE}/usr/src/linux-headers-`${KERNELRELEASE}"
-cp -f .config "`${HDR_STAGE}/usr/src/linux-headers-`${KERNELRELEASE}/.config"
-[ -f System.map ] && cp -f System.map "`${HDR_STAGE}/usr/src/linux-headers-`${KERNELRELEASE}/System.map"
-mkdir -p "`${HDR_STAGE}/lib/modules/`${KERNELRELEASE}"
-ln -snf "/usr/src/linux-headers-`${KERNELRELEASE}" "`${HDR_STAGE}/lib/modules/`${KERNELRELEASE}/build"
-ln -snf "/usr/src/linux-headers-`${KERNELRELEASE}" "`${HDR_STAGE}/lib/modules/`${KERNELRELEASE}/source"
+mkdir -p "${HDR_STAGE}/usr/src/linux-headers-${KERNELRELEASE}"
+CC="${HOSTCC}" "${srctree}/scripts/package/install-extmod-build" "${HDR_STAGE}/usr/src/linux-headers-${KERNELRELEASE}"
+cp -f .config "${HDR_STAGE}/usr/src/linux-headers-${KERNELRELEASE}/.config"
+[ -f System.map ] && cp -f System.map "${HDR_STAGE}/usr/src/linux-headers-${KERNELRELEASE}/System.map"
+mkdir -p "${HDR_STAGE}/lib/modules/${KERNELRELEASE}"
+ln -snf "/usr/src/linux-headers-${KERNELRELEASE}" "${HDR_STAGE}/lib/modules/${KERNELRELEASE}/build"
+ln -snf "/usr/src/linux-headers-${KERNELRELEASE}" "${HDR_STAGE}/lib/modules/${KERNELRELEASE}/source"
 
 # 2. Stage linux-image-dbg (vmlinux + .ko debug symbols via Azure3 readelf/objcopy)
-mkdir -p "`${DBG_STAGE}/usr/lib/debug/lib/modules/`${KERNELRELEASE}"
-cp -f vmlinux "`${DBG_STAGE}/usr/lib/debug/lib/modules/`${KERNELRELEASE}/vmlinux"
-mkdir -p "`${DBG_STAGE}/usr/lib/debug/boot"
-ln -snf "../lib/modules/`${KERNELRELEASE}/vmlinux" "`${DBG_STAGE}/usr/lib/debug/boot/vmlinux-`${KERNELRELEASE}"
-ln -snf "lib/modules/`${KERNELRELEASE}/vmlinux" "`${DBG_STAGE}/usr/lib/debug/vmlinux-`${KERNELRELEASE}"
+mkdir -p "${DBG_STAGE}/usr/lib/debug/lib/modules/${KERNELRELEASE}"
+cp -f vmlinux "${DBG_STAGE}/usr/lib/debug/lib/modules/${KERNELRELEASE}/vmlinux"
+mkdir -p "${DBG_STAGE}/usr/lib/debug/boot"
+ln -snf "../lib/modules/${KERNELRELEASE}/vmlinux" "${DBG_STAGE}/usr/lib/debug/boot/vmlinux-${KERNELRELEASE}"
+ln -snf "lib/modules/${KERNELRELEASE}/vmlinux" "${DBG_STAGE}/usr/lib/debug/vmlinux-${KERNELRELEASE}"
 
 if grep -q "^CONFIG_MODULES=y" include/config/auto.conf && [ -f modules.order ]; then
 	while read -r mod; do
-		mod="`${mod%.o}.ko"
-		[ -f "`${mod}" ] || continue
-		dbg="`${DBG_STAGE}/usr/lib/debug/lib/modules/`${KERNELRELEASE}/kernel/`${mod}"
-		buildid=`$("`${READELF}" -n "`${mod}" | sed -n 's@^.*Build ID: \(..\)\(.*\)@\1/\2@p' | head -n1)
-		mkdir -p "`${dbg%/*}"
-		"`${OBJCOPY}" --only-keep-debug "`${mod}" "`${dbg}"
-		if [ -n "`${buildid}" ]; then
-			link="`${DBG_STAGE}/usr/lib/debug/.build-id/`${buildid}.debug"
-			mkdir -p "`${link%/*}"
-			ln -snf --relative "`${dbg}" "`${link}"
+		mod="${mod%.o}.ko"
+		[ -f "${mod}" ] || continue
+		dbg="${DBG_STAGE}/usr/lib/debug/lib/modules/${KERNELRELEASE}/kernel/${mod}"
+		buildid=$("${READELF}" -n "${mod}" | sed -n 's@^.*Build ID: \(..\)\(.*\)@\1/\2@p' | head -n1)
+		mkdir -p "${dbg%/*}"
+		"${OBJCOPY}" --only-keep-debug "${mod}" "${dbg}"
+		if [ -n "${buildid}" ]; then
+			link="${DBG_STAGE}/usr/lib/debug/.build-id/${buildid}.debug"
+			mkdir -p "${link%/*}"
+			ln -snf --relative "${dbg}" "${link}"
 		fi
 	done < modules.order
 fi
@@ -363,11 +363,11 @@ EOF_STAGE
     tar -cf /host_bridge/kdeb_stage.tar -C /tmp/kdeb_stage .
 fi
 
-if [ "${buildKrpmFlag}" = "1" ]; then
-    make -j`$(nproc) binrpm-pkg LOCALVERSION=
-    cp rpmbuild/RPMS/`$(uname -m)/*.rpm /host_rpm/
+if [ "${BUILD_KRPM}" = "1" ]; then
+    make -j$(nproc) binrpm-pkg LOCALVERSION=
+    cp rpmbuild/RPMS/$(uname -m)/*.rpm /host_rpm/
 fi
-"@
+'@
 
     $step1TmpfsArgs = @()
     if ($UseTmpfs) {
@@ -376,12 +376,15 @@ fi
 
     wslc.exe run --rm -u "${CURRENT_UID}:${CURRENT_GID}" `
         $step1TmpfsArgs `
+        -e KERNEL_SRC_DIR="$KERNEL_SRC_DIR" `
+        -e BUILD_KDEB="$buildKdebFlag" `
+        -e BUILD_KRPM="$buildKrpmFlag" `
         --volume="${HOST_WORK_DIR}:/host_src" `
         --volume="${HOST_RPM_DIR}:/host_rpm" `
         --volume="${HOST_BRIDGE}:/host_bridge" `
         -w /tmp `
         $IMAGE_AZURE_NAME `
-        sh -c $step1Script
+        sh -c ($step1Script -replace "`r`n", "`n")
 
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Error: STEP 1 (Azure3 kernel build) failed with exit code $LASTEXITCODE."
@@ -389,38 +392,38 @@ fi
     }
 
     if ($needKernelDeb) {
-        $step1bScript = @"
+        $step1bScript = @'
 set -xe
 
 WORK_DIR="/tmp/kdeb_pkg"
-STAGE_DIR="`${WORK_DIR}/stage"
-rm -rf "`${WORK_DIR}"
-mkdir -p "`${STAGE_DIR}" "`${WORK_DIR}/debian"
+STAGE_DIR="${WORK_DIR}/stage"
+rm -rf "${WORK_DIR}"
+mkdir -p "${STAGE_DIR}" "${WORK_DIR}/debian"
 
-tar -xpf /host_bridge/kdeb_stage.tar -C "`${STAGE_DIR}"
+tar -xpf /host_bridge/kdeb_stage.tar -C "${STAGE_DIR}"
 
-KVER=`$(cat "`${STAGE_DIR}/kernel.release" | tr -d '[:space:]')
-KVER_LOWER=`$(echo "`${KVER}" | tr '[:upper:]' '[:lower:]')
+KVER=$(cat "${STAGE_DIR}/kernel.release" | tr -d '[:space:]')
+KVER_LOWER=$(echo "${KVER}" | tr '[:upper:]' '[:lower:]')
 PKG_VERSION="${K_VERSION}-1"
-DEB_ARCH=`$(dpkg --print-architecture)
+DEB_ARCH=$(dpkg --print-architecture)
 
-HDR_PKG="linux-headers-`${KVER_LOWER}"
-DBG_PKG="linux-image-`${KVER_LOWER}-dbg"
+HDR_PKG="linux-headers-${KVER_LOWER}"
+DBG_PKG="linux-image-${KVER_LOWER}-dbg"
 
-cd "`${WORK_DIR}"
+cd "${WORK_DIR}"
 
-DEB_DATE=`$(date -R)
+DEB_DATE=$(date -R)
 cat << EOF > debian/changelog
-linux-upstream (`${PKG_VERSION}) unstable; urgency=medium
+linux-upstream (${PKG_VERSION}) unstable; urgency=medium
 
-  * Custom WSL2 kernel headers and debug symbols for `${KVER}.
+  * Custom WSL2 kernel headers and debug symbols for ${KVER}.
 
- -- Custom WSL2 Builder <builder@local>  `${DEB_DATE}
+ -- Custom WSL2 Builder <builder@local>  ${DEB_DATE}
 EOF
 
 cat << EOF > debian/copyright
 This package contains Linux kernel headers and debugging symbols compiled
-with the Azure Linux toolchain for WSL2 (`${KVER}).
+with the Azure Linux toolchain for WSL2 (${KVER}).
 Licensed under the GNU General Public License version 2 (GPL-2.0).
 EOF
 
@@ -431,61 +434,62 @@ Priority: optional
 Maintainer: Custom WSL2 Builder <builder@local>
 Standards-Version: 4.5.0
 
-Package: `${HDR_PKG}
-Architecture: `${DEB_ARCH}
+Package: ${HDR_PKG}
+Architecture: ${DEB_ARCH}
 Section: kernel
 Priority: optional
-Description: Linux kernel headers for `${KVER}
- This package provides kernel header files and build scripts for `${KVER},
+Description: Linux kernel headers for ${KVER}
+ This package provides kernel header files and build scripts for ${KVER},
  compiled with the Azure Linux toolchain for WSL2.
 
-Package: `${DBG_PKG}
-Architecture: `${DEB_ARCH}
+Package: ${DBG_PKG}
+Architecture: ${DEB_ARCH}
 Section: debug
 Priority: optional
-Description: Linux kernel debugging symbols for `${KVER}
- This package provides debugging symbols (vmlinux and .debug files) for `${KVER},
+Description: Linux kernel debugging symbols for ${KVER}
+ This package provides debugging symbols (vmlinux and .debug files) for ${KVER},
  compiled with the Azure Linux toolchain for WSL2.
 EOF
 
 build_deb_pkg() {
-	PKG_NAME="`$1"
-	SRC_SUBDIR="`$2"
-	PKG_DIR="`${WORK_DIR}/debian/`${PKG_NAME}"
+	PKG_NAME="$1"
+	SRC_SUBDIR="$2"
+	PKG_DIR="${WORK_DIR}/debian/${PKG_NAME}"
 
-	rm -rf "`${PKG_DIR}"
-	mkdir -p "`${PKG_DIR}"
-	cp -a "`${STAGE_DIR}/`${SRC_SUBDIR}/." "`${PKG_DIR}/"
+	rm -rf "${PKG_DIR}"
+	mkdir -p "${PKG_DIR}"
+	cp -a "${STAGE_DIR}/${SRC_SUBDIR}/." "${PKG_DIR}/"
 
-	mkdir -p "`${PKG_DIR}/usr/share/doc/`${PKG_NAME}"
-	cp -f debian/copyright "`${PKG_DIR}/usr/share/doc/`${PKG_NAME}/copyright"
-	cp -f debian/changelog "`${PKG_DIR}/usr/share/doc/`${PKG_NAME}/changelog.Debian"
-	gzip -n -9 -f "`${PKG_DIR}/usr/share/doc/`${PKG_NAME}/changelog.Debian"
+	mkdir -p "${PKG_DIR}/usr/share/doc/${PKG_NAME}"
+	cp -f debian/copyright "${PKG_DIR}/usr/share/doc/${PKG_NAME}/copyright"
+	cp -f debian/changelog "${PKG_DIR}/usr/share/doc/${PKG_NAME}/changelog.Debian"
+	gzip -n -9 -f "${PKG_DIR}/usr/share/doc/${PKG_NAME}/changelog.Debian"
 
-	chmod -R go-w,a+rX,ug-s "`${PKG_DIR}"
+	chmod -R go-w,a+rX,ug-s "${PKG_DIR}"
 
-	mkdir -m 755 -p "`${PKG_DIR}/DEBIAN"
+	mkdir -m 755 -p "${PKG_DIR}/DEBIAN"
 	(
-		cd "`${PKG_DIR}"
+		cd "${PKG_DIR}"
 		find . -type f ! -path './DEBIAN/*' -printf '%P\0' | xargs -0 -r md5sum > DEBIAN/md5sums
 	)
-	chmod 644 "`${PKG_DIR}/DEBIAN/md5sums"
+	chmod 644 "${PKG_DIR}/DEBIAN/md5sums"
 
-	dpkg-gencontrol -p"`${PKG_NAME}" -P"`${PKG_DIR}"
-	dpkg-deb --root-owner-group --build "`${PKG_DIR}" "/host_deb/`${PKG_NAME}_`${PKG_VERSION}_`${DEB_ARCH}.deb"
+	dpkg-gencontrol -p"${PKG_NAME}" -P"${PKG_DIR}"
+	dpkg-deb --root-owner-group --build "${PKG_DIR}" "/host_deb/${PKG_NAME}_${PKG_VERSION}_${DEB_ARCH}.deb"
 }
 
-build_deb_pkg "`${HDR_PKG}" "headers"
-build_deb_pkg "`${DBG_PKG}" "dbg"
-"@
+build_deb_pkg "${HDR_PKG}" "headers"
+build_deb_pkg "${DBG_PKG}" "dbg"
+'@
 
         wslc.exe run --rm -u "${CURRENT_UID}:${CURRENT_GID}" `
             $step1TmpfsArgs `
+            -e K_VERSION="$K_VERSION" `
             --volume="${HOST_DEB_DIR}:/host_deb" `
             --volume="${HOST_BRIDGE}:/host_bridge" `
             -w /tmp `
             $IMAGE_UBUNTU_NAME `
-            sh -c $step1bScript
+            sh -c ($step1bScript -replace "`r`n", "`n")
 
         if ($LASTEXITCODE -ne 0) {
             Write-Error "Error: STEP 1 (Ubuntu kernel DEB packaging) failed with exit code $LASTEXITCODE."
@@ -511,11 +515,7 @@ if (-not $BuildRpm) {
 } elseif ($existingZfsRpm) {
     Write-Host "Skipping ZFS RPM build because matching zfs RPM already exists in $HOST_RPM_DIR."
 } else {
-    $step2Script = @"
-set -e
-
-$extractKernelSrcSnippet
-
+    $step2Script = "set -e`n`n$extractKernelSrcSnippet`n`n" + @'
 # 5. Extract ZFS source and configure
 rm -rf /tmp/build_zfs
 mkdir -p /tmp/build_zfs
@@ -524,10 +524,10 @@ tar xfz /host_src/${ZFS_SRC_DIR}.tar.gz -C /tmp/build_zfs
 cd /tmp/build_zfs/${ZFS_SRC_DIR}
 
 # Rewrite prefix path check to /tmp/lib/modules/...
-sed -i 's|`${prefix}/lib/modules/`${kernel}/|/tmp/lib/modules/`${kernel}/|g' scripts/kmodtool
+sed -i 's|${prefix}/lib/modules/${kernel}/|/tmp/lib/modules/${kernel}/|g' scripts/kmodtool
 
 # Replace hyphens with underscores in kernel release strings across RPM spec directives to prevent RPM naming and syntax errors.
-sed -i '/^\s*\(Provides\|Requires\|BuildRequires\|%package\|%post\|%description\|%files\)/s/`${kernel_uname_r}/`${kernel_uname_r\/\/-\/_}/g' scripts/kmodtool
+sed -i '/^\s*\(Provides\|Requires\|BuildRequires\|%package\|%post\|%description\|%files\)/s/${kernel_uname_r}/${kernel_uname_r\/\/-\/_}/g' scripts/kmodtool
 
 # Additional adjustments such as Mariner support
 sed -i 's/\(alpine|arch|artix|debian|gentoo|ubuntu\))/\1|azurelinux)/' configure
@@ -539,8 +539,8 @@ sed -i 's/\(alpine|arch|artix|debian|gentoo|ubuntu\))/\1|azurelinux)/' configure
 	--includedir=/usr/include \
 	--datarootdir=/usr/share \
 	--enable-linux-builtin=no \
-	--with-linux="`${LOCAL_KSRC}" \
-	--with-linux-obj="`${LOCAL_KSRC}" \
+	--with-linux="${LOCAL_KSRC}" \
+	--with-linux-obj="${LOCAL_KSRC}" \
 	--with-vendor=azurelinux
 
 # 6. Build RPM
@@ -548,7 +548,7 @@ make -j1 rpm-utils rpm-kmod
 
 cp -f *.rpm /host_rpm/
 
-"@
+'@
 
     $step2TmpfsArgs = @()
     if ($UseTmpfs) {
@@ -557,11 +557,13 @@ cp -f *.rpm /host_rpm/
 
     wslc.exe run --rm -u "${CURRENT_UID}:${CURRENT_GID}" `
         $step2TmpfsArgs `
+        -e K_VERSION="$K_VERSION" `
+        -e ZFS_SRC_DIR="$ZFS_SRC_DIR" `
         --volume="${HOST_WORK_DIR}:/host_src" `
         --volume="${HOST_RPM_DIR}:/host_rpm" `
         -w /tmp `
         $IMAGE_AZURE_NAME `
-        sh -c $step2Script
+        sh -c ($step2Script -replace "`r`n", "`n")
 
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Error: STEP 2 (ZFS RPM build) failed with exit code $LASTEXITCODE."
@@ -592,14 +594,10 @@ if ($existingDeb) {
         Write-Host " STEP 3.1: Configuring & Building ZFS Kernel Modules ($IMAGE_AZURE_NAME)"
         Write-Host "=========================================="
 
-        $step3aScript = @"
-set -e
-
-$extractKernelDebSnippet
-
-rm -rf "/tmp/`${ZFS_SRC_DIR}" && mkdir -p "/tmp/`${ZFS_SRC_DIR}"
-tar xfz "/host_src/`${ZFS_SRC_DIR}.tar.gz" -C "/tmp/`${ZFS_SRC_DIR}" --strip-components=1
-cd "/tmp/`${ZFS_SRC_DIR}"
+        $step3aScript = "set -e`n`n$extractKernelDebSnippet`n`n" + @'
+rm -rf "/tmp/${ZFS_SRC_DIR}" && mkdir -p "/tmp/${ZFS_SRC_DIR}"
+tar xfz "/host_src/${ZFS_SRC_DIR}.tar.gz" -C "/tmp/${ZFS_SRC_DIR}" --strip-components=1
+cd "/tmp/${ZFS_SRC_DIR}"
 
 ./configure \
 	--prefix=/usr \
@@ -609,17 +607,19 @@ cd "/tmp/`${ZFS_SRC_DIR}"
 	--datarootdir=/usr/share \
 	--enable-linux-builtin=no \
 	--with-config=kernel \
-	--with-linux="`${LOCAL_KSRC}" \
-	--with-linux-obj="`${LOCAL_KSRC}" \
+	--with-linux="${LOCAL_KSRC}" \
+	--with-linux-obj="${LOCAL_KSRC}" \
 	--with-vendor=ubuntu
 
 [ -x scripts/make_gitrev.sh ] && sh scripts/make_gitrev.sh
-make -j`$(nproc) -C module modules
+make -j$(nproc) -C module modules
 find module -type f \( -name '*.ko' -o -name 'Module.symvers' -o -name 'modules.order' \) | tar -cf /host_bridge/artifacts.tar -T -
-"@
+'@
 
         wslc.exe run --rm -u "${CURRENT_UID}:${CURRENT_GID}" `
             $step3TmpfsArgs `
+            -e K_VERSION="$K_VERSION" `
+            -e K_RELEASE_LOWER="$K_RELEASE_LOWER" `
             -e ZFS_SRC_DIR="$ZFS_SRC_DIR" `
             --volume="${HOST_WORK_DIR}:/host_src" `
             --volume="${HOST_DEB_DIR}:/host_deb" `
