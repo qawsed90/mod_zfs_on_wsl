@@ -113,10 +113,12 @@ $HOST_WORK_DIR = Get-Location
 $HOST_PKG_DIR = Join-Path $HOST_WORK_DIR "pkg_output"
 $HOST_RPM_DIR = Join-Path $HOST_PKG_DIR "rpm"
 $HOST_DEB_DIR = Join-Path $HOST_PKG_DIR "deb"
+$HOST_KBUILD_DIR = Join-Path $HOST_PKG_DIR "kbuild"
+$KBUILD_TAR = Join-Path $HOST_KBUILD_DIR "kbuild-${K_RELEASE}.tar"
 $HOST_BRIDGE = Join-Path $HOST_WORK_DIR "wslc_bridge"
 
 # Create directories
-New-Item -ItemType Directory -Force -Path $HOST_RPM_DIR, $HOST_DEB_DIR, $HOST_BRIDGE | Out-Null
+New-Item -ItemType Directory -Force -Path $HOST_RPM_DIR, $HOST_DEB_DIR, $HOST_KBUILD_DIR, $HOST_BRIDGE | Out-Null
 
 # Set default UID / GID to general 1000:1000 in Windows environment instead of Linux UID / GID
 # Please adjust according to your environment as needed
@@ -292,29 +294,33 @@ $existingDbgDeb = Get-ChildItem -Path $HOST_DEB_DIR -Filter "linux-image-${K_REL
 
 $needKernelRpm = $BuildRpm -and (-not ($develRpm -and $debugInfoRpm))
 $needKernelDeb = -not ($existingHeadersDeb -and $existingDbgDeb)
+$needKbuild = -not (Test-Path -LiteralPath $KBUILD_TAR)
 
-if (-not $needKernelRpm -and -not $needKernelDeb) {
+if (-not $needKernelRpm -and -not $needKernelDeb -and -not $needKbuild) {
     Write-Host "Skipping Kernel build because matching kernel packages already exist."
 } else {
     if ($needKernelDeb) {
         Remove-Item -Path "$HOST_BRIDGE\*" -Recurse -Force -ErrorAction SilentlyContinue
     }
     $buildKdebFlag = if ($needKernelDeb) { "1" } else { "0" }
+    $buildKbuildFlag = if ($needKbuild) { "1" } else { "0" }
     $buildKrpmFlag = if ($needKernelRpm) { "1" } else { "0" }
     $step1Script = @'
 set -xe
 
-rm -rf /tmp/build_kernel /tmp/kdeb_stage
-mkdir -p /tmp/build_kernel /tmp/kdeb_stage
+rm -rf /tmp/build_kernel /tmp/kdeb_stage /tmp/kbuild_stage
+mkdir -p /tmp/build_kernel /tmp/kdeb_stage /tmp/kbuild_stage
 tar xfz /host_src/${KERNEL_SRC_DIR}.tar.gz -C /tmp/build_kernel
 
 cd /tmp/build_kernel/${KERNEL_SRC_DIR}
 zcat /proc/config.gz > .config
 make olddefconfig LOCALVERSION=
 
-if [ "${BUILD_KDEB}" = "1" ]; then
+if [ "${BUILD_KDEB}" = "1" ] || [ "${BUILD_KBUILD}" = "1" ]; then
     make -j$(nproc) all LOCALVERSION=
+fi
 
+if [ "${BUILD_KDEB}" = "1" ]; then
     cat << 'EOF_STAGE' > /tmp/stage_kdeb.sh
 #!/bin/sh
 set -eu
@@ -363,6 +369,28 @@ EOF_STAGE
     tar -cf /host_bridge/kdeb_stage.tar -C /tmp/kdeb_stage .
 fi
 
+if [ "${BUILD_KBUILD}" = "1" ]; then
+    cat << 'EOF_KBUILD' > /tmp/stage_kbuild.sh
+#!/bin/sh
+set -eu
+
+KBUILD_STAGE="/tmp/kbuild_stage"
+KBUILD_DEST="${KBUILD_STAGE}/build"
+
+echo "${KERNELRELEASE}" > "${KBUILD_STAGE}/kernel.release"
+mkdir -p "${KBUILD_DEST}"
+CC="${HOSTCC}" "${srctree}/scripts/package/install-extmod-build" "${KBUILD_DEST}"
+cp -f .config "${KBUILD_DEST}/.config"
+[ -f System.map ] && cp -f System.map "${KBUILD_DEST}/System.map"
+cp -f vmlinux "${KBUILD_DEST}/vmlinux"
+EOF_KBUILD
+    chmod +x /tmp/stage_kbuild.sh
+
+    make -s run-command LOCALVERSION= KBUILD_RUN_COMMAND="sh /tmp/stage_kbuild.sh"
+    tar -cf "/host_kbuild/kbuild-${K_RELEASE}.tar.tmp" -C /tmp/kbuild_stage .
+    mv -f "/host_kbuild/kbuild-${K_RELEASE}.tar.tmp" "/host_kbuild/kbuild-${K_RELEASE}.tar"
+fi
+
 if [ "${BUILD_KRPM}" = "1" ]; then
     make -j$(nproc) binrpm-pkg LOCALVERSION=
     cp rpmbuild/RPMS/$(uname -m)/*.rpm /host_rpm/
@@ -377,10 +405,13 @@ fi
     wslc.exe run --rm -u "${CURRENT_UID}:${CURRENT_GID}" `
         $step1TmpfsArgs `
         -e KERNEL_SRC_DIR="$KERNEL_SRC_DIR" `
+        -e K_RELEASE="$K_RELEASE" `
         -e BUILD_KDEB="$buildKdebFlag" `
+        -e BUILD_KBUILD="$buildKbuildFlag" `
         -e BUILD_KRPM="$buildKrpmFlag" `
         --volume="${HOST_WORK_DIR}:/host_src" `
         --volume="${HOST_RPM_DIR}:/host_rpm" `
+        --volume="${HOST_KBUILD_DIR}:/host_kbuild" `
         --volume="${HOST_BRIDGE}:/host_bridge" `
         -w /tmp `
         $IMAGE_AZURE_NAME `
