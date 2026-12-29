@@ -15,21 +15,22 @@
        without background polling.
 
     2. Toolchain Consistency & Reproducibility
-       The script detects the host's active WSL2 kernel version, builds/extracts `kernel-devel` RPMs
-       from matching kernel sources, and compiles ZFS against them. This avoids module loading errors
-       caused by BTF/symbol mismatches or GCC version discrepancies.
+       The script detects the host's active WSL2 kernel version, builds a reusable kbuild archive
+       (`kbuild-${K_RELEASE}.tar`) from matching kernel sources, verifies and synchronizes `.BTF`
+       against `/sys/kernel/btf/vmlinux`, and compiles ZFS against it. This avoids module loading
+       errors caused by BTF/symbol mismatches or GCC version discrepancies.
 
     3. Idempotency & Skip Logic
-       If target build artifacts (RPM/DEB) already exist in the output directory (`pkg_output`),
+       If target build artifacts (`kbuild` archive / RPM / DEB) already exist in `pkg_output`,
        the corresponding build steps are automatically skipped to minimize build times.
 
     [Execution Steps]
     - Pre-checks: Verify `wslc.exe`, container images, and detect active WSL kernel version.
     - STEP 1 [Kernel Build / Azure Linux]:
-      Build `linux-headers` and `linux-image-dbg` DEBs (staged in Azure Linux, packaged in Ubuntu),
+      Build and export the reusable `kbuild-${K_RELEASE}.tar` archive (`pkg_output/kbuild`),
       and build `kernel-devel` and `kernel-debuginfo` RPMs when -BuildRpm is set.
     - STEP 2 [ZFS RPM Build / Azure Linux] (Only when -BuildRpm switch is set):
-      Build ZFS RPM packages for Azure Linux using kernel-devel RPMs from STEP 1.
+      Build ZFS RPM packages for Azure Linux using `kbuild-${K_RELEASE}.tar` from STEP 1.
     - STEP 3 [ZFS DEB Build / Azure Linux Build -> Ubuntu Packaging]:
       - 3.1: Configure and compile ZFS kernel modules (.ko) in Azure Linux and archive artifacts
              to `wslc_bridge`.
@@ -190,7 +191,7 @@ Write-Host "=========================================="
 # Extract version string from KERNEL_SRC_DIR (e.g., WSL2-Linux-Kernel-linux-msft-wsl-6.18.40.1 -> 6.18.40.1)
 $K_VER_STRING =$KERNEL_SRC_DIR -split '-' | Select-Object -Last 1
 
-# Check for existing kernel-devel RPM and kernel DEB files matching the current kernel version
+# Check for existing kernel-devel RPMs and kbuild archive matching the current kernel version
 $develRpm = Get-ChildItem -Path $HOST_RPM_DIR -Filter "kernel-devel-${K_VER_STRING}_*.rpm" -ErrorAction SilentlyContinue
 $debugInfoRpm = Get-ChildItem -Path $HOST_RPM_DIR -Filter "kernel-debuginfo-${K_VER_STRING}_*.rpm" -ErrorAction SilentlyContinue
 
@@ -198,7 +199,7 @@ $needKernelRpm = $BuildRpm -and (-not ($develRpm -and $debugInfoRpm))
 $needKbuild = -not (Test-Path -LiteralPath $KBUILD_TAR)
 
 if (-not $needKernelRpm -and -not $needKbuild) {
-    Write-Host "Skipping Kernel build because matching kernel packages already exist."
+    Write-Host "Skipping Kernel build because matching kbuild archive (and RPMs if requested) already exist."
 } else {
     $buildKbuildFlag = if ($needKbuild) { "1" } else { "0" }
     $buildKrpmFlag = if ($needKernelRpm) { "1" } else { "0" }
@@ -495,4 +496,5 @@ Write-Host " All build processes completed successfully!"
 Write-Host " Output packages are saved in:"
 Write-Host "   RPMs: $HOST_RPM_DIR"
 Write-Host "   DEBs: $HOST_DEB_DIR"
+Write-Host "   Kbuild: $HOST_KBUILD_DIR"
 Write-Host "=========================================="
