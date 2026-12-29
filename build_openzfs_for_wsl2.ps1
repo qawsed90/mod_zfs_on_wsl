@@ -605,7 +605,7 @@ if (-not $BuildRpm) {
 } elseif ($existingZfsRpm) {
     Write-Host "Skipping ZFS RPM build because matching zfs RPM already exists in $HOST_RPM_DIR."
 } else {
-    $step2Script = "set -e`n`n$extractKernelSrcSnippet`n`n" + @'
+    $step2Script = "set -e`n`n$extractKbuildSnippet`n`n" + @'
 # 5. Extract ZFS source and configure
 rm -rf /tmp/build_zfs
 mkdir -p /tmp/build_zfs
@@ -647,10 +647,11 @@ cp -f *.rpm /host_rpm/
 
     wslc.exe run --rm -u "${CURRENT_UID}:${CURRENT_GID}" `
         $step2TmpfsArgs `
-        -e K_VERSION="$K_VERSION" `
+        -e K_RELEASE="$K_RELEASE" `
         -e ZFS_SRC_DIR="$ZFS_SRC_DIR" `
         --volume="${HOST_WORK_DIR}:/host_src" `
         --volume="${HOST_RPM_DIR}:/host_rpm" `
+        --volume="${HOST_KBUILD_DIR}:/host_kbuild" `
         -w /tmp `
         $IMAGE_AZURE_NAME `
         sh -c ($step2Script -replace "`r`n", "`n")
