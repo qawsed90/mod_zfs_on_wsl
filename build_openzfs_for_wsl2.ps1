@@ -279,6 +279,65 @@ ln -snf "${LOCAL_KSRC}" "${TMP_MODULES_DIR}/source"
 rm -rf "${TMP_EXTRACT}"
 '@
 
+# Common shell snippet: Extract kbuild tarball and setup /tmp/k-src_build structure
+$extractKbuildSnippet = @'
+# 1. Identify kbuild tarball in /host_kbuild matching the exact kernel release ($K_RELEASE)
+KBUILD_TAR="/host_kbuild/kbuild-${K_RELEASE}.tar"
+
+if [ ! -f "${KBUILD_TAR}" ]; then
+	echo "Error: Required kbuild archive '${KBUILD_TAR}' was not found."
+	exit 1
+fi
+
+# 2. Extract kbuild archive locally in container (/tmp)
+TMP_EXTRACT=/tmp/k-src_extract
+LOCAL_KSRC=/tmp/k-src_build
+rm -rf "${TMP_EXTRACT}" "${LOCAL_KSRC}"
+mkdir -p "${TMP_EXTRACT}"
+
+tar -xf "${KBUILD_TAR}" -C "${TMP_EXTRACT}"
+
+if [ ! -f "${TMP_EXTRACT}/kernel.release" ] || [ ! -d "${TMP_EXTRACT}/build" ]; then
+	echo "Error: Invalid kbuild archive '${KBUILD_TAR}' (missing kernel.release or build/)."
+	exit 1
+fi
+KVER=$(tr -d '[:space:]' < "${TMP_EXTRACT}/kernel.release")
+if [ -z "${KVER}" ]; then
+	echo "Error: Empty kernel.release in '${KBUILD_TAR}'."
+	exit 1
+fi
+echo "Detected Kernel Version from kbuild archive: ${KVER}"
+
+mv "${TMP_EXTRACT}/build" "${LOCAL_KSRC}"
+rm -rf "${TMP_EXTRACT}"
+
+# 3. Ensure .BTF matches the running kernel's exact type ordering (after verifying identical layouts)
+if [ -r /sys/kernel/btf/vmlinux ] && command -v objcopy >/dev/null 2>&1; then
+	if command -v pahole >/dev/null 2>&1; then
+		pahole -E -F btf --sort /sys/kernel/btf/vmlinux > /tmp/btf_sys.sort
+		pahole -E -F btf --sort "${LOCAL_KSRC}/vmlinux" > /tmp/btf_built.sort
+		if ! cmp -s /tmp/btf_sys.sort /tmp/btf_built.sort; then
+			echo "Error: Struct layouts differ between running /sys/kernel/btf/vmlinux and built vmlinux." >&2
+			rm -f /tmp/btf_sys.sort /tmp/btf_built.sort
+			exit 1
+		fi
+		rm -f /tmp/btf_sys.sort /tmp/btf_built.sort
+	fi
+	objcopy --remove-section .BTF "${LOCAL_KSRC}/vmlinux"
+	objcopy --add-section .BTF=/sys/kernel/btf/vmlinux "${LOCAL_KSRC}/vmlinux"
+fi
+
+export KSRC="${LOCAL_KSRC}"
+export KOBJ="${LOCAL_KSRC}"
+
+# 4. Create build and source structure in /tmp/lib/modules/${KVER}/
+TMP_MODULES_DIR="/tmp/lib/modules/${KVER}"
+rm -rf "${TMP_MODULES_DIR}"
+mkdir -p "${TMP_MODULES_DIR}"
+ln -snf "${LOCAL_KSRC}" "${TMP_MODULES_DIR}/build"
+ln -snf "${LOCAL_KSRC}" "${TMP_MODULES_DIR}/source"
+'@
+
 Write-Host "=========================================="
 Write-Host " STEP 1: Kernel Build (wslc session 1)"
 Write-Host "=========================================="
@@ -625,7 +684,7 @@ if ($existingDeb) {
         Write-Host " STEP 3.1: Configuring & Building ZFS Kernel Modules ($IMAGE_AZURE_NAME)"
         Write-Host "=========================================="
 
-        $step3aScript = "set -e`n`n$extractKernelDebSnippet`n`n" + @'
+        $step3aScript = "set -e`n`n$extractKbuildSnippet`n`n" + @'
 rm -rf "/tmp/${ZFS_SRC_DIR}" && mkdir -p "/tmp/${ZFS_SRC_DIR}"
 tar xfz "/host_src/${ZFS_SRC_DIR}.tar.gz" -C "/tmp/${ZFS_SRC_DIR}" --strip-components=1
 cd "/tmp/${ZFS_SRC_DIR}"
@@ -649,11 +708,10 @@ find module -type f \( -name '*.ko' -o -name 'Module.symvers' -o -name 'modules.
 
         wslc.exe run --rm -u "${CURRENT_UID}:${CURRENT_GID}" `
             $step3TmpfsArgs `
-            -e K_VERSION="$K_VERSION" `
-            -e K_RELEASE_LOWER="$K_RELEASE_LOWER" `
+            -e K_RELEASE="$K_RELEASE" `
             -e ZFS_SRC_DIR="$ZFS_SRC_DIR" `
             --volume="${HOST_WORK_DIR}:/host_src" `
-            --volume="${HOST_DEB_DIR}:/host_deb" `
+            --volume="${HOST_KBUILD_DIR}:/host_kbuild" `
             --volume="${HOST_BRIDGE}:/host_bridge" `
             -w /tmp `
             $IMAGE_AZURE_NAME `
