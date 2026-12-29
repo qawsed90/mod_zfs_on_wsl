@@ -278,7 +278,7 @@ Write-Host "=========================================="
 $Z_VER_STRING =$ZFS_SRC_DIR -split '-' | Select-Object -Last 1
 
 # Check for existing zfs RPM files matching the current kernel version
-$existingZfsRpm = Get-ChildItem -Path $HOST_RPM_DIR -Filter "*zfs-*$K_VER_STRING*${Z_VER_STRING}_*.rpm" -ErrorAction SilentlyContinue
+$existingZfsRpm = Get-ChildItem -Path $HOST_RPM_DIR -Filter "*zfs-*$K_VER_STRING*${Z_VER_STRING}-*.rpm" -ErrorAction SilentlyContinue
 
 if (-not $BuildRpm) {
     Write-Host "Skipping ZFS RPM build because -BuildRpm switch was not specified."
