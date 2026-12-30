@@ -46,7 +46,6 @@ RUN useradd -U builder --shell /bin/sh --home-dir /home/builder --create-home \
     lsb-release \
     python3-all-dev \
     python3-sphinx \
-    dkms \
     dh-dkms \
     libdw-dev \
     && apt-get clean \

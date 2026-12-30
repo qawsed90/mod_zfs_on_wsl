@@ -79,10 +79,8 @@ if (-not (Get-Command "wslc.exe" -ErrorAction SilentlyContinue)) {
 }
 
 $IMAGE_AZURE_NAME = "wslkernelbuilder:3.0"
-$AZURE_CONTAINER   = "Azure"
 
 $IMAGE_UBUNTU_NAME = "ubuntubuilder:26.0"
-$UBUNTU_CONTAINER  = "Ubuntu"
 
 # Check for the existence of the container image
 $imageExists = wslc.exe images -f "reference=$IMAGE_AZURE_NAME" -q 2>$null
